@@ -1,0 +1,1490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>NeuroSim — Brain-Computer Interface</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet"/>
+<script src="https://cdn.socket.io/4.6.0/socket.io.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+<style>
+:root {
+  --bg: #050810; --bg2: #090d1a; --surface: #0d1225;
+  --border: rgba(120,140,255,0.12); --border2: rgba(120,140,255,0.22);
+  --purple: #7c6dfa; --purple2: #a78bfa; --purple3: #c4b5fd;
+  --teal: #2dd4bf; --amber: #fbbf24; --red: #f87171; --green: #4ade80;
+  --text: #e8eaf6; --muted: #6b7280; --muted2: #9ca3af;
+  --mono: 'Space Mono', monospace; --sans: 'Syne', sans-serif;
+}
+/* Light mode variables */
+:root.light-mode {
+  --bg: #f8fafc; --bg2: #f1f5f9; --surface: #ffffff;
+  --border: rgba(120,140,255,0.15); --border2: rgba(120,140,255,0.3);
+  --purple: #6366f1; --purple2: #4f46e5; --purple3: #3730a3;
+  --teal: #0d9488; --amber: #d97706; --red: #dc2626; --green: #16a34a;
+  --text: #0f172a; --muted: #64748b; --muted2: #475569;
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+html{font-size:14px;}
+body{background:var(--bg);color:var(--text);font-family:var(--sans);overflow-x:hidden;}
+body::before{content:'';position:fixed;inset:0;background-image:linear-gradient(rgba(124,109,250,0.03) 1px,transparent 1px),linear-gradient(90deg,rgba(124,109,250,0.03) 1px,transparent 1px);background-size:48px 48px;pointer-events:none;z-index:0;}
+
+/* Layout */
+.app{display:grid;grid-template-columns:220px 1fr;grid-template-rows:56px 1fr;min-height:100vh;position:relative;z-index:1;}
+.topbar{grid-column:1/-1;background:rgba(5,8,16,0.9);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 24px;backdrop-filter:blur(20px);position:sticky;top:0;z-index:100;}
+.sidebar{background:var(--bg2);border-right:1px solid var(--border);padding:16px 12px;display:flex;flex-direction:column;gap:4px;overflow-y:auto;}
+.main{padding:20px;overflow-y:auto;display:flex;flex-direction:column;gap:16px;}
+
+/* Topbar */
+.logo{font-family:var(--mono);font-size:13px;color:var(--purple2);display:flex;align-items:center;gap:8px;}
+.logo-pulse{width:8px;height:8px;background:var(--teal);border-radius:50%;animation:pulse 2s ease-in-out infinite;}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.3;transform:scale(.5)}}
+.topbar-right{display:flex;align-items:center;gap:12px;}
+.status-badge{font-family:var(--mono);font-size:10px;padding:4px 10px;border-radius:2px;letter-spacing:.06em;}
+.status-live{background:rgba(45,212,191,.15);color:var(--teal);border:1px solid rgba(45,212,191,.3);}
+.status-off{background:rgba(107,114,128,.12);color:var(--muted);border:1px solid rgba(107,114,128,.2);}
+.user-tag{font-family:var(--mono);font-size:10px;color:var(--muted);padding:4px 10px;border:1px solid var(--border);}
+
+/* Sidebar nav */
+.nav-item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:4px;font-family:var(--mono);font-size:11px;color:var(--muted);cursor:pointer;transition:all .2s;letter-spacing:.04em;}
+.nav-item:hover{background:rgba(124,109,250,.08);color:var(--text);}
+.nav-item.active{background:rgba(124,109,250,.15);color:var(--purple2);border-left:2px solid var(--purple);}
+.nav-icon{font-size:14px;width:18px;text-align:center;}
+.nav-section{font-family:var(--mono);font-size:9px;color:var(--muted);letter-spacing:.12em;padding:16px 12px 4px;opacity:.6;}
+
+/* Cards */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:16px;}
+.card-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;}
+.card-title{font-family:var(--mono);font-size:10px;color:var(--muted);letter-spacing:.1em;}
+.card-value{font-size:28px;font-weight:800;letter-spacing:-.02em;}
+
+/* Grid layouts */
+.grid-4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;}
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:16px;}
+.grid-3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;}
+
+/* EEG Canvas */
+.eeg-card{background:var(--surface);border:1px solid var(--border);border-radius:4px;overflow:hidden;}
+.eeg-header{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--bg2);}
+.eeg-canvas-wrap{padding:12px 16px;}
+canvas{display:block;width:100%;border-radius:2px;}
+
+/* Brain state */
+.state-display{text-align:center;padding:20px;}
+.state-emoji{font-size:48px;margin-bottom:8px;display:block;}
+.state-name{font-size:22px;font-weight:800;letter-spacing:-.01em;margin-bottom:4px;}
+.state-conf{font-family:var(--mono);font-size:11px;color:var(--muted);}
+.state-focused{color:var(--purple2);}
+.state-relaxed{color:var(--teal);}
+.state-drowsy{color:var(--amber);}
+.state-stressed{color:var(--red);}
+
+/* Band bars */
+.band-row{display:flex;align-items:center;gap:10px;margin-bottom:10px;}
+.band-name{font-family:var(--mono);font-size:10px;color:var(--muted);width:46px;letter-spacing:.06em;}
+.band-track{flex:1;height:6px;background:rgba(255,255,255,.06);border-radius:3px;overflow:hidden;}
+.band-fill{height:100%;border-radius:3px;transition:width .6s ease;}
+.band-val{font-family:var(--mono);font-size:10px;color:var(--muted2);width:36px;text-align:right;}
+
+/* Blink log */
+.blink-log{display:flex;flex-direction:column;gap:0;}
+.blink-row{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.04);font-family:var(--mono);font-size:11px;}
+.blink-time{color:var(--teal);width:70px;flex-shrink:0;}
+.blink-type-badge{padding:2px 8px;border-radius:2px;font-size:9px;letter-spacing:.06em;flex-shrink:0;}
+.t-single{background:rgba(124,109,250,.15);color:var(--purple3);}
+.t-double{background:rgba(45,212,191,.12);color:var(--teal);}
+.t-triple{background:rgba(251,191,36,.12);color:var(--amber);}
+.t-long{background:rgba(248,113,113,.12);color:var(--red);}
+.t-left{background:rgba(74,222,128,.12);color:var(--green);}
+.blink-cmd{color:var(--muted2);margin-left:auto;}
+
+/* Buttons */
+.btn{font-family:var(--mono);font-size:11px;padding:9px 18px;border:1px solid var(--border);background:transparent;color:var(--text);cursor:pointer;letter-spacing:.06em;transition:all .2s;border-radius:2px;}
+.btn:hover{border-color:var(--purple);color:var(--purple2);}
+.btn-primary{background:var(--purple);border-color:var(--purple);color:#fff;}
+.btn-primary:hover{background:var(--purple2);}
+.btn-danger{border-color:rgba(248,113,113,.4);color:var(--red);}
+.btn-danger:hover{background:rgba(248,113,113,.12);}
+.btn-teal{border-color:rgba(45,212,191,.4);color:var(--teal);}
+.btn-teal:hover{background:rgba(45,212,191,.1);}
+
+/* State selector */
+.state-btns{display:flex;gap:8px;flex-wrap:wrap;}
+.state-btn{font-family:var(--mono);font-size:10px;padding:6px 14px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;border-radius:2px;transition:all .2s;letter-spacing:.06em;}
+.state-btn:hover,.state-btn.active{border-color:var(--purple);color:var(--purple2);background:rgba(124,109,250,.1);}
+
+/* Connection panel */
+.conn-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);}
+.conn-label{font-family:var(--mono);font-size:11px;color:var(--muted);}
+.conn-status{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px;}
+.dot-ok{width:6px;height:6px;border-radius:50%;background:var(--teal);animation:pulse 2s ease-in-out infinite;}
+.dot-err{width:6px;height:6px;border-radius:50%;background:var(--red);}
+.dot-wait{width:6px;height:6px;border-radius:50%;background:var(--amber);}
+
+/* Auth overlay */
+.overlay{position:fixed;inset:0;background:rgba(5,8,16,.96);z-index:200;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(8px);}
+.auth-box{background:var(--surface);border:1px solid var(--border);padding:40px;width:360px;}
+.auth-title{font-size:22px;font-weight:800;margin-bottom:6px;}
+.auth-sub{font-family:var(--mono);font-size:11px;color:var(--muted);margin-bottom:28px;}
+.auth-input{width:100%;background:var(--bg2);border:1px solid var(--border);color:var(--text);font-family:var(--mono);font-size:12px;padding:10px 14px;margin-bottom:12px;outline:none;border-radius:2px;}
+.auth-input:focus{border-color:var(--purple);}
+.auth-btn{width:100%;padding:12px;background:var(--purple);border:none;color:#fff;font-family:var(--mono);font-size:12px;cursor:pointer;letter-spacing:.06em;margin-bottom:10px;border-radius:2px;}
+.auth-btn:hover{background:var(--purple2);}
+.auth-demo{width:100%;padding:10px;background:transparent;border:1px solid var(--border);color:var(--muted);font-family:var(--mono);font-size:11px;cursor:pointer;letter-spacing:.06em;border-radius:2px;}
+.auth-demo:hover{border-color:var(--teal);color:var(--teal);}
+.auth-switch{font-family:var(--mono);font-size:10px;color:var(--muted);text-align:center;margin-top:16px;cursor:pointer;}
+.auth-switch span{color:var(--purple2);}
+.auth-err{font-family:var(--mono);font-size:10px;color:var(--red);margin-bottom:10px;}
+
+/* Session stats */
+.stat-row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.04);}
+.stat-label{font-family:var(--mono);font-size:10px;color:var(--muted);}
+.stat-val{font-family:var(--mono);font-size:12px;font-weight:700;}
+
+/* Tab bar */
+.tabs{display:flex;gap:0;border-bottom:1px solid var(--border);margin-bottom:16px;}
+.tab{font-family:var(--mono);font-size:10px;padding:10px 16px;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;letter-spacing:.06em;transition:all .2s;}
+.tab.active{color:var(--purple2);border-bottom-color:var(--purple);}
+.tab:hover{color:var(--text);}
+
+/* Views */
+.view{display:none;}
+.view.active{display:contents;}
+
+/* Scrollbar */
+::-webkit-scrollbar{width:4px;}
+::-webkit-scrollbar-track{background:var(--bg2);}
+::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px;}
+
+/* Animations */
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.fade-in{animation:fadeIn .4s ease forwards;}
+
+.section-label{font-family:var(--mono);font-size:9px;color:var(--muted);letter-spacing:.14em;margin-bottom:12px;opacity:.7;}
+</style>
+</head>
+<body>
+
+<div id="virtualCursor" style="position:fixed; width:22px; height:22px; border-radius:50%; background:rgba(45,212,191,0.4); border:2.5px solid var(--teal); box-shadow:0 0 12px var(--teal); pointer-events:none; z-index:99999; display:none; transform:translate(-50%, -50%); transition: left 0.08s ease-out, top 0.08s ease-out;"></div>
+
+<!-- AUTH OVERLAY -->
+<div class="overlay" id="authOverlay">
+  <div class="auth-box fade-in">
+    <div class="auth-title">NeuroSim</div>
+    <div class="auth-sub">// Brain-Computer Interface Simulator</div>
+    <div class="auth-err" id="authErr" style="display:none"></div>
+    <input class="auth-input" id="authUser" placeholder="username" type="text"/>
+    <input class="auth-input" id="authPass" placeholder="password" type="password"/>
+    <button class="auth-btn" onclick="doAuth()">LOGIN / REGISTER</button>
+    <button class="auth-demo" onclick="doDemo()">⚡ ENTER AS DEMO USER</button>
+    <div class="auth-switch" onclick="toggleAuthNote()">
+      <span>First time?</span> — Just enter any username + password to register
+    </div>
+  </div>
+</div>
+
+<!-- MAIN APP -->
+<div class="app" id="appRoot" style="display:none">
+
+  <!-- TOPBAR -->
+  <header class="topbar">
+    <div class="logo">
+      <div class="logo-pulse"></div>
+      NEUROSIM
+    </div>
+    <div class="topbar-right">
+      <span class="status-badge" id="streamBadge">● OFFLINE</span>
+      <span class="user-tag" id="userTag">USER_DEMO</span>
+      <button class="btn btn-primary" id="mainToggleBtn" onclick="toggleStream()">START SESSION</button>
+      <button class="btn" id="audioToggleBtn" onclick="toggleAudioFeedback()" style="font-size:10px;padding:6px 12px;">🔇 AUDIO</button>
+      <button class="btn" id="themeToggleBtn" onclick="toggleTheme()" style="font-size:10px;padding:6px 12px;">☀️ LIGHT</button>
+      <button class="btn" onclick="logout()" style="font-size:10px;padding:6px 12px;">LOGOUT</button>
+    </div>
+  </header>
+
+  <!-- SIDEBAR -->
+  <aside class="sidebar">
+    <div class="nav-section">MONITOR</div>
+    <div class="nav-item active" onclick="showView('dashboard',this)"><span class="nav-icon">⚡</span>DASHBOARD</div>
+    <div class="nav-item" onclick="showView('eeg',this)"><span class="nav-icon">〰</span>EEG VIEWER</div>
+    <div class="nav-item" onclick="showView('blinks',this)"><span class="nav-icon">👁</span>BLINK LOG</div>
+
+    <div class="nav-section">CONTROL</div>
+    <div class="nav-item" onclick="showView('control',this)"><span class="nav-icon">🎛</span>STATE CONTROL</div>
+    <div class="nav-item" onclick="showView('sessions',this)"><span class="nav-icon">📊</span>SESSIONS</div>
+
+    <div class="nav-section">SYSTEM</div>
+    <div class="nav-item" onclick="showView('connection',this)"><span class="nav-icon">🔌</span>CONNECTION</div>
+    <div style="margin-top:auto;padding:12px;font-family:var(--mono);font-size:9px;color:var(--muted);line-height:1.8;border-top:1px solid var(--border);margin-top:16px">
+      PYTHON ENGINE<br><span id="sideEngineStatus" style="color:var(--muted)">CHECKING...</span><br><br>
+      NODE BACKEND<br><span style="color:var(--teal)">LOCALHOST:3001</span><br><br>
+      SESSION<br><span id="sideSessionId" style="color:var(--purple2)">--</span>
+    </div>
+  </aside>
+
+  <!-- MAIN CONTENT -->
+  <main class="main">
+
+    <!-- DASHBOARD VIEW -->
+    <div id="view-dashboard" class="view active">
+      <div class="grid-4">
+        <div class="card"><div class="card-header"><span class="card-title">BRAIN STATE</span></div><div class="card-value state-focused" id="stateName">FOCUSED</div><div style="font-family:var(--mono);font-size:10px;color:var(--muted);margin-top:4px" id="stateConf">conf: --%</div></div>
+        <div class="card"><div class="card-header"><span class="card-title">FOCUS SCORE</span></div><div class="card-value" id="focusScore" style="color:var(--teal)">--%</div><div style="font-family:var(--mono);font-size:10px;color:var(--muted);margin-top:4px">session avg</div></div>
+        <div class="card"><div class="card-header"><span class="card-title">BLINKS</span></div><div class="card-value" id="blinkCount" style="color:var(--amber)">0</div><div style="font-family:var(--mono);font-size:10px;color:var(--muted);margin-top:4px">this session</div></div>
+        <div class="card"><div class="card-header"><span class="card-title">SESSION TIME</span></div><div class="card-value" id="sessionTime" style="color:var(--purple2)">0:00</div><div style="font-family:var(--mono);font-size:10px;color:var(--muted);margin-top:4px">mm:ss</div></div>
+      </div>
+
+      <!-- BCI COMMAND GUIDE WIDGET -->
+      <div class="card" style="margin-top: 12px; margin-bottom: 12px; background: rgba(124,109,250,0.06); border: 1px solid rgba(124,109,250,0.22);">
+        <div class="card-header" style="margin-bottom: 6px;">
+          <span class="card-title" style="color: var(--purple2);">// BCI GAZE & EYE MOVEMENT CONTROL GUIDE</span>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; font-family: var(--mono); font-size: 10px;">
+          <div style="padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 2px;">
+            <div style="color: var(--teal); font-weight: 700; margin-bottom: 4px;">👀 GAZE MOVEMENT</div>
+            <div style="color: var(--muted);">Look around the screen to move the glowing virtual cursor.</div>
+          </div>
+          <div style="padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 2px;">
+            <div style="color: var(--purple2); font-weight: 700; margin-bottom: 4px;">👁️ BOTH EYES BLINK</div>
+            <div style="color: var(--muted);">Close both eyes briefly to trigger a Left CLICK on the element.</div>
+          </div>
+          <div style="padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 2px;">
+            <div style="color: var(--amber); font-weight: 700; margin-bottom: 4px;">😉 WINK LEFT EYE</div>
+            <div style="color: var(--muted);">Close only your left eye to trigger a smooth SCROLL UP.</div>
+          </div>
+          <div style="padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 2px;">
+            <div style="color: var(--green); font-weight: 700; margin-bottom: 4px;">😉 WINK RIGHT EYE</div>
+            <div style="color: var(--muted);">Close only your right eye to trigger a smooth SCROLL DOWN.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- EEG Live -->
+        <div class="eeg-card" style="grid-column:1/-1">
+          <div class="eeg-header">
+            <span class="card-title">// EEG WAVEFORM — LIVE OSCILLOSCOPE</span>
+            <span style="font-family:var(--mono);font-size:10px;color:var(--muted)">256 Hz · CH1</span>
+          </div>
+          <div class="eeg-canvas-wrap">
+            <canvas id="eegCanvas" height="90"></canvas>
+          </div>
+        </div>
+
+        <!-- Band powers -->
+        <div class="card">
+          <div class="card-header"><span class="card-title">// FREQUENCY BAND POWER</span></div>
+          <div id="bandBars">
+            <div class="band-row"><span class="band-name">DELTA</span><div class="band-track"><div class="band-fill" id="b-delta" style="width:5%;background:#f87171"></div></div><span class="band-val" id="v-delta">5%</span></div>
+            <div class="band-row"><span class="band-name">THETA</span><div class="band-track"><div class="band-fill" id="b-theta" style="width:12%;background:#fbbf24"></div></div><span class="band-val" id="v-theta">12%</span></div>
+            <div class="band-row"><span class="band-name">ALPHA</span><div class="band-track"><div class="band-fill" id="b-alpha" style="width:25%;background:#2dd4bf"></div></div><span class="band-val" id="v-alpha">25%</span></div>
+            <div class="band-row"><span class="band-name">BETA</span><div class="band-track"><div class="band-fill" id="b-beta" style="width:70%;background:#7c6dfa"></div></div><span class="band-val" id="v-beta">70%</span></div>
+            <div class="band-row"><span class="band-name">GAMMA</span><div class="band-track"><div class="band-fill" id="b-gamma" style="width:40%;background:#a78bfa"></div></div><span class="band-val" id="v-gamma">40%</span></div>
+          </div>
+        </div>
+
+        <!-- Recent blinks -->
+        <div class="card">
+          <div class="card-header"><span class="card-title">// BLINK COMMAND LOG</span></div>
+          <div id="blinkLogDash" class="blink-log" style="max-height:180px;overflow:hidden;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- EEG FULL VIEW -->
+    <div id="view-eeg" class="view">
+      <div class="eeg-card">
+        <div class="eeg-header"><span class="card-title">// EEG FULL OSCILLOSCOPE — ALL CHANNELS</span><span style="font-family:var(--mono);font-size:10px;color:var(--muted)">256 Hz sampling</span></div>
+        <div class="eeg-canvas-wrap"><canvas id="eegCanvasFull" height="200"></canvas></div>
+      </div>
+      <div class="grid-3" style="margin-top:0">
+        <div class="card"><div class="card-title" style="margin-bottom:10px">SIGNAL INFO</div>
+          <div class="stat-row"><span class="stat-label">SAMPLE RATE</span><span class="stat-val" style="color:var(--teal)">256 Hz</span></div>
+          <div class="stat-row"><span class="stat-label">FILTER</span><span class="stat-val">0.5–50 Hz</span></div>
+          <div class="stat-row"><span class="stat-label">NOTCH</span><span class="stat-val">50 Hz</span></div>
+          <div class="stat-row"><span class="stat-label">CHIP SIM</span><span class="stat-val" style="color:var(--purple2)">ADS1299</span></div>
+        </div>
+        <div class="card"><div class="card-title" style="margin-bottom:10px">AMPLITUDE</div>
+          <div class="stat-row"><span class="stat-label">CURRENT</span><span class="stat-val" id="ampCurrent">--</span></div>
+          <div class="stat-row"><span class="stat-label">PEAK</span><span class="stat-val" id="ampPeak">--</span></div>
+          <div class="stat-row"><span class="stat-label">RMS</span><span class="stat-val" id="ampRms">--</span></div>
+          <div class="stat-row"><span class="stat-label">SNR</span><span class="stat-val" style="color:var(--teal)">~28 dB</span></div>
+        </div>
+        <div class="card"><div class="card-title" style="margin-bottom:10px">ELECTRODE SIM</div>
+          <div class="stat-row"><span class="stat-label">FP1</span><span class="stat-val" style="color:var(--green)">GOOD</span></div>
+          <div class="stat-row"><span class="stat-label">FP2</span><span class="stat-val" style="color:var(--green)">GOOD</span></div>
+          <div class="stat-row"><span class="stat-label">C3</span><span class="stat-val" style="color:var(--teal)">ACTIVE</span></div>
+          <div class="stat-row"><span class="stat-label">C4</span><span class="stat-val" style="color:var(--green)">GOOD</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- BLINK LOG VIEW -->
+    <div id="view-blinks" class="view">
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">// FULL BLINK COMMAND LOG</span>
+          <div style="display:flex;gap:8px">
+            <span style="font-family:var(--mono);font-size:10px;color:var(--muted)">TOTAL: <span id="totalBlinksLabel" style="color:var(--text)">0</span></span>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px">
+          <div style="text-align:center;padding:12px;background:var(--bg2);border-radius:2px"><div style="font-family:var(--mono);font-size:18px;font-weight:700;color:var(--purple2)" id="cnt-single">0</div><div style="font-family:var(--mono);font-size:9px;color:var(--muted);margin-top:4px">SINGLE</div></div>
+          <div style="text-align:center;padding:12px;background:var(--bg2);border-radius:2px"><div style="font-family:var(--mono);font-size:18px;font-weight:700;color:var(--teal)" id="cnt-double">0</div><div style="font-family:var(--mono);font-size:9px;color:var(--muted);margin-top:4px">DOUBLE</div></div>
+          <div style="text-align:center;padding:12px;background:var(--bg2);border-radius:2px"><div style="font-family:var(--mono);font-size:18px;font-weight:700;color:var(--amber)" id="cnt-triple">0</div><div style="font-family:var(--mono);font-size:9px;color:var(--muted);margin-top:4px">TRIPLE</div></div>
+          <div style="text-align:center;padding:12px;background:var(--bg2);border-radius:2px"><div style="font-family:var(--mono);font-size:18px;font-weight:700;color:var(--red)" id="cnt-long">0</div><div style="font-family:var(--mono);font-size:9px;color:var(--muted);margin-top:4px">LONG</div></div>
+        </div>
+        <div id="blinkLogFull" class="blink-log" style="max-height:400px;overflow-y:auto;"></div>
+      </div>
+    </div>
+
+    <!-- STATE CONTROL VIEW -->
+    <div id="view-control" class="view">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><span class="card-title">// SET BRAIN STATE</span></div>
+          <p style="font-family:var(--mono);font-size:11px;color:var(--muted);margin-bottom:16px;line-height:1.7">Manually set the simulated brain state. Each state changes the EEG frequency composition to match real neurological patterns.</p>
+          <div class="state-btns">
+            <button class="state-btn active" id="sbtn-focused" onclick="setStateManual('focused')">🎯 FOCUSED</button>
+            <button class="state-btn" id="sbtn-relaxed" onclick="setStateManual('relaxed')">😌 RELAXED</button>
+            <button class="state-btn" id="sbtn-drowsy" onclick="setStateManual('drowsy')">😴 DROWSY</button>
+            <button class="state-btn" id="sbtn-stressed" onclick="setStateManual('stressed')">⚡ STRESSED</button>
+          </div>
+          <div style="margin-top:20px;padding:14px;background:var(--bg2);border-radius:2px">
+            <div style="font-family:var(--mono);font-size:9px;color:var(--muted);margin-bottom:8px">CURRENT STATE DESCRIPTION</div>
+            <div id="stateDesc" style="font-family:var(--mono);font-size:11px;color:var(--muted2);line-height:1.8">Beta waves dominant (13–30 Hz). High engagement index. Low theta/alpha ratio. Typical of active problem solving.</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><span class="card-title">// LIVE BRAIN STATE DISPLAY</span></div>
+          <div class="state-display">
+            <span class="state-emoji" id="stateEmojiLarge">🎯</span>
+            <div class="state-name state-focused" id="stateNameLarge">FOCUSED</div>
+            <div class="state-conf" id="stateConfLarge">Confidence: --%</div>
+          </div>
+          <div id="bandBarsBig" style="margin-top:8px">
+            <div class="band-row"><span class="band-name">DELTA</span><div class="band-track"><div class="band-fill" id="bb-delta" style="width:5%;background:#f87171"></div></div><span class="band-val" id="bv-delta">5%</span></div>
+            <div class="band-row"><span class="band-name">THETA</span><div class="band-track"><div class="band-fill" id="bb-theta" style="width:12%;background:#fbbf24"></div></div><span class="band-val" id="bv-theta">12%</span></div>
+            <div class="band-row"><span class="band-name">ALPHA</span><div class="band-track"><div class="band-fill" id="bb-alpha" style="width:25%;background:#2dd4bf"></div></div><span class="band-val" id="bv-alpha">25%</span></div>
+            <div class="band-row"><span class="band-name">BETA</span><div class="band-track"><div class="band-fill" id="bb-beta" style="width:70%;background:#7c6dfa"></div></div><span class="band-val" id="bv-beta">70%</span></div>
+            <div class="band-row"><span class="band-name">GAMMA</span><div class="band-track"><div class="band-fill" id="bb-gamma" style="width:40%;background:#a78bfa"></div></div><span class="band-val" id="bv-gamma">40%</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SESSIONS VIEW -->
+    <div id="view-sessions" class="view">
+      <div class="card">
+        <div class="card-header"><span class="card-title">// SESSION HISTORY</span><button class="btn btn-teal" onclick="loadSessions()" style="font-size:10px;padding:5px 12px">REFRESH</button></div>
+        <div id="sessionsList" style="font-family:var(--mono);font-size:11px;color:var(--muted)">Loading sessions...</div>
+      </div>
+      <div class="card" style="margin-top:0">
+        <div class="card-header"><span class="card-title">// CURRENT SESSION STATS</span></div>
+        <div id="currentStats">
+          <div class="stat-row"><span class="stat-label">SESSION ID</span><span class="stat-val" id="ss-id" style="color:var(--purple2)">--</span></div>
+          <div class="stat-row"><span class="stat-label">DURATION</span><span class="stat-val" id="ss-dur">--</span></div>
+          <div class="stat-row"><span class="stat-label">BLINKS</span><span class="stat-val" id="ss-blinks">--</span></div>
+          <div class="stat-row"><span class="stat-label">DOMINANT STATE</span><span class="stat-val" id="ss-state">--</span></div>
+          <div class="stat-row"><span class="stat-label">FOCUS SCORE</span><span class="stat-val" id="ss-focus">--</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- CONNECTION VIEW -->
+    <div id="view-connection" class="view">
+      <div class="card">
+        <div class="card-header"><span class="card-title">// SYSTEM CONNECTION STATUS</span></div>
+        <div class="conn-row"><span class="conn-label">PYTHON ENGINE (port 5001)</span><span class="conn-status" id="cs-python"><div class="dot-wait"></div>CHECKING</span></div>
+        <div class="conn-row"><span class="conn-label">NODE BACKEND (port 3001)</span><span class="conn-status" id="cs-node"><div class="dot-wait"></div>CHECKING</span></div>
+        <div class="conn-row"><span class="conn-label">WEBSOCKET</span><span class="conn-status" id="cs-ws"><div class="dot-wait"></div>CONNECTING</span></div>
+        <div class="conn-row"><span class="conn-label">MONGODB</span><span class="conn-status" id="cs-mongo"><div class="dot-wait"></div>CHECKING</span></div>
+        <div style="margin-top:20px;padding:16px;background:var(--bg2);border-radius:2px">
+          <div style="font-family:var(--mono);font-size:9px;color:var(--muted);margin-bottom:10px;letter-spacing:.1em">SETUP INSTRUCTIONS</div>
+          <div style="font-family:var(--mono);font-size:11px;color:var(--muted2);line-height:2.2">
+            <span style="color:var(--teal)">1.</span> cd neurosim/python-engine<br>
+            <span style="color:var(--teal)">2.</span> pip install -r requirements.txt<br>
+            <span style="color:var(--teal)">3.</span> python app.py<br><br>
+            <span style="color:var(--teal)">4.</span> cd neurosim/backend<br>
+            <span style="color:var(--teal)">5.</span> npm install<br>
+            <span style="color:var(--teal)">6.</span> node server.js<br><br>
+            <span style="color:var(--amber)">Optional:</span> mongod (for session history)
+          </div>
+        </div>
+        <div style="margin-top:12px"><button class="btn btn-teal" onclick="checkConnections()">RE-CHECK ALL</button></div>
+      </div>
+    </div>
+
+</div>
+
+<!-- FLOATING BCI WEBCAM WIDGET -->
+<div id="webcamFloatingWidget" class="card" style="position: fixed; bottom: 20px; right: 20px; width: 220px; z-index: 99999; box-shadow: 0 8px 32px rgba(0,0,0,0.5); border: 1.5px solid var(--border); display: block; background: var(--surface);">
+  <div class="card-header" style="padding: 6px 10px; margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between;">
+    <span class="card-title" style="font-size: 8px; letter-spacing: 0.08em; margin: 0;">// BCI WEBCAM FEED</span>
+    <button class="btn btn-teal" id="cameraToggleBtn" onclick="toggleCamera()" style="font-size: 8px; padding: 2px 6px; border-radius: 2px;">START CAM</button>
+  </div>
+  <div style="position:relative; width:100%; height:110px; background:#000; border-radius:2px; overflow:hidden; display:flex; align-items:center; justify-content:center;">
+    <video id="webcamVideo" autoplay playsinline muted style="width:100%; height:100%; object-fit:cover; display:none; transform: scaleX(-1);"></video>
+    <canvas id="webcamCanvas" style="position:absolute; inset:0; width:100%; height:100%; transform: scaleX(-1);"></canvas>
+    <div id="camPlaceholder" style="font-family:var(--mono); font-size: 9px; color:var(--muted); text-align:center;">
+      CAMERA OFFLINE
+    </div>
+  </div>
+  <div style="margin-top:6px; padding: 0 4px; display:flex; justify-content:space-between; font-family:var(--mono); font-size: 9px;">
+    <span style="color:var(--muted)">EAR: <span id="earVal" style="color:var(--teal)">--</span></span>
+    <span style="color:var(--muted)">Eye: <span id="eyeState" style="color:var(--text)">Idle</span></span>
+  </div>
+</div>
+
+<script>
+// ─── State ────────────────────────────────────────────────────────────────
+let token = localStorage.getItem('ns_token');
+let username = localStorage.getItem('ns_user');
+let socket = null;
+let streaming = false;
+let sessionStart = null;
+let sessionTimer = null;
+let blinkCounts = { single:0, double:0, triple:0, long:0, left:0 };
+let totalBlinkCount = 0;
+let eegPoints = [];
+let eegPointsFull = [];
+let animFrame = null;
+let animFrameFull = null;
+let eegT = 0;
+let currentState = 'focused';
+let focusScores = [];
+let stateCounts = { focused:0, relaxed:0, drowsy:0, stressed:0 };
+let sessionCommands = [];
+let realEEGQueue = [];
+const BACKEND = 'http://localhost:3001';
+const WS_URL = 'http://localhost:3001';
+
+const STATE_DESCS = {
+  focused: 'Beta waves dominant (13–30 Hz). High engagement index. Low theta/alpha ratio. Typical of active problem solving.',
+  relaxed: 'Alpha waves dominant (8–13 Hz). High relaxation index. Low beta activity. Typical of calm, eyes-closed states.',
+  drowsy: 'Delta and theta dominant (0.5–8 Hz). High drowsiness index. Slow wave activity increasing. Pre-sleep state.',
+  stressed: 'High beta + gamma (>30 Hz). Elevated cortisol correlation. Low alpha suppression. Fight-or-flight activation.',
+};
+
+// ─── Auth ─────────────────────────────────────────────────────────────────
+function showApp() {
+  document.getElementById('authOverlay').style.display = 'none';
+  document.getElementById('appRoot').style.display = 'grid';
+  document.getElementById('userTag').textContent = username?.toUpperCase() || 'USER';
+  initSocket();
+  startLocalEEG();
+  checkConnections();
+  loadSessions();
+}
+
+function toggleAuthNote() {}
+
+async function doAuth() {
+  const user = document.getElementById('authUser').value.trim();
+  const pass = document.getElementById('authPass').value.trim();
+  const errEl = document.getElementById('authErr');
+  errEl.style.display = 'none';
+  if (!user || !pass) { errEl.textContent = 'Enter username and password'; errEl.style.display = 'block'; return; }
+  try {
+    let r = await fetch(`${BACKEND}/api/auth/register`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({username:user,password:pass}) });
+    let d = await r.json();
+    if (d.error === 'Username already exists') {
+      // Automatic login fallback if user already registered
+      r = await fetch(`${BACKEND}/api/auth/login`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({username:user,password:pass}) });
+      d = await r.json();
+    }
+    if (d.error) { errEl.textContent = d.error; errEl.style.display='block'; return; }
+    token = d.token; username = d.username || user;
+    localStorage.setItem('ns_token', token);
+    localStorage.setItem('ns_user', username);
+    showApp();
+  } catch {
+    // Offline mode — use local token
+    token = 'offline'; username = user;
+    localStorage.setItem('ns_token', token);
+    localStorage.setItem('ns_user', username);
+    showApp();
+  }
+}
+
+async function doDemo() {
+  try {
+    const r = await fetch(`${BACKEND}/api/auth/demo`, { method:'POST' });
+    const d = await r.json();
+    token = d.token; username = 'demo_user';
+  } catch {
+    token = 'offline'; username = 'demo_user';
+  }
+  localStorage.setItem('ns_token', token);
+  localStorage.setItem('ns_user', username);
+  showApp();
+}
+
+function logout() {
+  localStorage.removeItem('ns_token');
+  localStorage.removeItem('ns_user');
+  location.reload();
+}
+
+// Auto-login
+if (token) { username = localStorage.getItem('ns_user') || 'user'; showApp(); }
+
+// ─── WebSocket ────────────────────────────────────────────────────────────
+function initSocket() {
+  try {
+    socket = io(WS_URL, { transports: ['websocket','polling'], timeout: 3000 });
+    socket.on('connect', () => {
+      document.getElementById('cs-ws').innerHTML = '<div class="dot-ok"></div>CONNECTED';
+    });
+    socket.on('disconnect', () => {
+      document.getElementById('cs-ws').innerHTML = '<div class="dot-err"></div>DISCONNECTED';
+    });
+    socket.on('eeg_data', handleEEGData);
+    socket.on('blink_event', handleBlinkEvent);
+    socket.on('state_updated', d => { currentState = d.state; });
+  } catch(e) {
+    console.log('Socket not available — using local simulation');
+  }
+}
+
+// ─── Local EEG Simulation (fallback when Python offline) ─────────────────
+let localT = 0;
+let localState = 'focused';
+const LOCAL_PARAMS = {
+  focused:  { delta:.05, theta:.10, alpha:.25, beta:.70, gamma:.40 },
+  relaxed:  { delta:.08, theta:.20, alpha:.80, beta:.25, gamma:.10 },
+  drowsy:   { delta:.60, theta:.70, alpha:.40, beta:.10, gamma:.05 },
+  stressed: { delta:.05, theta:.15, alpha:.15, beta:.90, gamma:.60 },
+};
+
+function localEEGSample() {
+  const p = LOCAL_PARAMS[localState];
+  let s = 0;
+  const bands = { delta:2, theta:6, alpha:10, beta:20, gamma:40 };
+  for (const [band, freq] of Object.entries(bands)) {
+    s += p[band] * Math.sin(2 * Math.PI * freq * localT);
+  }
+  s += (Math.random() - 0.5) * 0.08;
+  localT += 1/256;
+  return s;
+}
+
+function localBandPowers() {
+  // Power = amplitude² (±15% jitter), normalised to %, matching the Python engine's Welch PSD output
+  const p = LOCAL_PARAMS[localState];
+  const raw = {};
+  for (const [k,v] of Object.entries(p)) raw[k] = v*v*(1 + (Math.random()-0.5)*0.3);
+  const total = Object.values(raw).reduce((a,b)=>a+b,0);
+  const powers = {};
+  for (const [k,v] of Object.entries(raw)) powers[k] = Math.round(v/total*1000)/10;
+  return powers;
+}
+
+// Same indices and weights as BrainStateClassifier.classify() in python-engine/app.py
+function localClassify(bp) {
+  const states = {
+    focused: bp.beta/(bp.alpha+bp.theta+1e-10),
+    relaxed: bp.alpha/(bp.beta+1e-10)*2,
+    drowsy: (bp.alpha+bp.theta)/(bp.beta+1e-10),
+    stressed: (bp.beta+bp.gamma)/(bp.alpha+1e-10)*0.5,
+  };
+  const state = Object.entries(states).sort((a,b)=>b[1]-a[1])[0][0];
+  const emojis = { focused:'🎯', relaxed:'😌', drowsy:'😴', stressed:'⚡' };
+  return { state, confidence: Math.round(70+Math.random()*20), emoji: emojis[state] };
+}
+
+const BLINK_CMDS = { single:'SELECT', double:'SCROLL_DOWN', triple:'BACK', long:'CONFIRM', left:'SCROLL_UP' };
+const BLINK_TYPES = ['single','single','single','double','triple','long','left'];
+let lastBlinkTime = 0;
+
+function localBlinkEvent() {
+  const now = Date.now();
+  if (now - lastBlinkTime < 2500) return null;
+  if (Math.random() > 0.12) return null;
+  lastBlinkTime = now;
+  const type = BLINK_TYPES[Math.floor(Math.random()*BLINK_TYPES.length)];
+  return { type, command: BLINK_CMDS[type], timestamp: new Date().toISOString(), confidence: Math.round(82+Math.random()*16)/100 };
+}
+
+function startLocalEEG() {
+  setInterval(() => {
+    if (!streaming) return;
+    if (socket && socket.connected) return;
+    const bp = localBandPowers();
+    const bs = localClassify(bp);
+    const blink = localBlinkEvent();
+    handleEEGData({ band_powers: bp, brain_state: bs });
+    if (blink) handleBlinkEvent(blink);
+  }, 200);
+}
+
+// ─── Data Handlers ────────────────────────────────────────────────────────
+function handleEEGData(data) {
+  if (!streaming) return;
+  const bp = data.band_powers;
+  const bs = data.brain_state;
+
+  if (data.samples && data.samples.length) {
+    realEEGQueue.push(...data.samples);
+  }
+
+  updateAudioFeedback(bp, bs);
+
+  // Update band bars (dashboard + control)
+  for (const band of ['delta','theta','alpha','beta','gamma']) {
+    const v = bp[band] || 0;
+    const pct = Math.round(v) + '%';
+    const el = document.getElementById('b-'+band);
+    const vl = document.getElementById('v-'+band);
+    const el2 = document.getElementById('bb-'+band);
+    const vl2 = document.getElementById('bv-'+band);
+    if (el) { el.style.width = pct; }
+    if (vl) vl.textContent = pct;
+    if (el2) { el2.style.width = pct; }
+    if (vl2) vl2.textContent = pct;
+  }
+
+  // Brain state
+  const state = bs.state || 'focused';
+  currentState = state;
+  const emoji = bs.emoji || '🎯';
+  const conf = bs.confidence || 0;
+  const stateColors = { focused:'var(--purple2)', relaxed:'var(--teal)', drowsy:'var(--amber)', stressed:'var(--red)' };
+  const col = stateColors[state] || 'var(--text)';
+
+  ['stateName','stateNameLarge'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.textContent = state.toUpperCase(); el.style.color = col; }
+  });
+  const sc = document.getElementById('stateConf');
+  const scl = document.getElementById('stateConfLarge');
+  const ei = document.getElementById('stateEmojiLarge');
+  if (sc) sc.textContent = `conf: ${conf}%`;
+  if (scl) scl.textContent = `Confidence: ${conf}%`;
+  if (ei) ei.textContent = emoji;
+
+  stateCounts[state] = (stateCounts[state]||0) + 1;
+
+  // Focus score
+  if (state === 'focused') focusScores.push(1); else focusScores.push(0);
+  if (focusScores.length > 100) focusScores.shift();
+  const fs = Math.round(focusScores.reduce((a,b)=>a+b,0)/focusScores.length*100);
+  const fsel = document.getElementById('focusScore');
+  if (fsel) fsel.textContent = fs + '%';
+
+  // Amplitude stats
+  const cur = (data.samples && data.samples.length) ? data.samples[data.samples.length - 1] : localEEGSample();
+  const acur = document.getElementById('ampCurrent');
+  if (acur) acur.textContent = (cur*100).toFixed(1) + ' μV';
+  const apeak = document.getElementById('ampPeak');
+  if (apeak) apeak.textContent = (Math.abs(cur)*130).toFixed(1) + ' μV';
+  const arms = document.getElementById('ampRms');
+  if (arms) arms.textContent = (Math.abs(cur)*70).toFixed(1) + ' μV';
+
+  // Sidebar state
+  document.getElementById('sideEngineStatus').style.color = 'var(--teal)';
+  document.getElementById('sideEngineStatus').textContent = 'ONLINE :5001';
+}
+
+function handleBlinkEvent(blink) {
+  if (!blink) return;
+  if (!blink.isReal) return; // Ignore simulated/automated blinks from the Python engine socket
+  totalBlinkCount++;
+  blinkCounts[blink.type] = (blinkCounts[blink.type]||0) + 1;
+  sessionCommands.push(blink.command);
+
+  // Update counters
+  const bc = document.getElementById('blinkCount');
+  if (bc) bc.textContent = totalBlinkCount;
+  const tbl = document.getElementById('totalBlinksLabel');
+  if (tbl) tbl.textContent = totalBlinkCount;
+  ['single','double','triple','long'].forEach(t => {
+    const el = document.getElementById('cnt-'+t);
+    if (el) el.textContent = blinkCounts[t]||0;
+  });
+
+  // Format timestamp
+  const ts = new Date(blink.timestamp);
+  const timeStr = `${String(ts.getHours()).padStart(2,'0')}:${String(ts.getMinutes()).padStart(2,'0')}:${String(ts.getSeconds()).padStart(2,'0')}`;
+  const typeClass = `t-${blink.type}`;
+
+  const entry = `<div class="blink-row fade-in">
+    <span class="blink-time">${timeStr}</span>
+    <span class="blink-type-badge ${typeClass}">${blink.type.toUpperCase()}</span>
+    <span class="blink-cmd">→ ${blink.command}</span>
+    <span style="font-family:var(--mono);font-size:9px;color:var(--muted);margin-left:8px">${Math.round((blink.confidence||0)*100)}%</span>
+  </div>`;
+
+  ['blinkLogDash','blinkLogFull'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.insertAdjacentHTML('afterbegin', entry);
+    while (el.children.length > 30) el.removeChild(el.lastChild);
+  });
+}
+
+// ─── EEG Canvas ───────────────────────────────────────────────────────────
+function initCanvas(canvasId, height) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return null;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = canvas.offsetWidth * dpr;
+  canvas.height = height * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  return { canvas, ctx, W: canvas.offsetWidth, H: height, points: new Array(canvas.offsetWidth).fill(height/2) };
+}
+
+let eegCtx = null;
+let eegFull = null;
+
+function startEEGCanvas() {
+  eegCtx = initCanvas('eegCanvas', 90);
+  eegFull = initCanvas('eegCanvasFull', 200);
+  drawEEGLoop();
+}
+
+function drawEEGCanvas(c) {
+  if (!c) return;
+  const { ctx, W, H, points } = c;
+  ctx.clearRect(0, 0, W, H);
+
+  // Grid
+  ctx.strokeStyle = 'rgba(124,109,250,0.07)';
+  ctx.lineWidth = 0.5;
+  for (let i = 0; i <= 4; i++) {
+    ctx.beginPath(); ctx.moveTo(0, H/4*i); ctx.lineTo(W, H/4*i); ctx.stroke();
+  }
+
+  // Shift + new sample
+  points.shift();
+  let v = 0;
+  // Waves only show when session is active, camera tracking is on, and audio is enabled
+  const wavesActive = streaming && cameraActive && audioEnabled;
+  if (wavesActive) {
+    if (realEEGQueue.length > 0) {
+      if (realEEGQueue.length > 150) {
+        realEEGQueue.splice(0, realEEGQueue.length - 80);
+      }
+      const rate = realEEGQueue.length > 40 ? 3 : (realEEGQueue.length > 20 ? 2 : 1);
+      for (let r = 0; r < rate - 1; r++) {
+        realEEGQueue.shift();
+      }
+      v = realEEGQueue.shift() || 0;
+    } else {
+      v = localEEGSample();
+    }
+  }
+  points.push(H/2 - v * (H/2 - 8));
+
+  // Draw
+  const grad = ctx.createLinearGradient(0,0,W,0);
+  grad.addColorStop(0,'rgba(124,109,250,0)');
+  grad.addColorStop(0.2,'rgba(124,109,250,0.6)');
+  grad.addColorStop(1,'#a78bfa');
+  ctx.beginPath();
+  ctx.moveTo(0, points[0]);
+  for (let i = 1; i < points.length; i++) ctx.lineTo(i, points[i]);
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = 1.5;
+  ctx.shadowColor = '#7c6dfa';
+  ctx.shadowBlur = streaming ? 5 : 0;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+}
+
+function drawEEGLoop() {
+  drawEEGCanvas(eegCtx);
+  drawEEGCanvas(eegFull);
+  requestAnimationFrame(drawEEGLoop);
+}
+
+// ─── Session ──────────────────────────────────────────────────────────────
+async function toggleStream() {
+  const btn = document.getElementById('mainToggleBtn');
+  const badge = document.getElementById('streamBadge');
+
+  if (!streaming) {
+    // Start session -> request camera permission (the mic is never used, so don't require one).
+    // Reuse the camera if START CAM already turned it on, rather than opening a second stream.
+    try {
+      if (!cameraActive) {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } });
+
+        // Successfully got permission, start camera feed
+        const video = document.getElementById('webcamVideo');
+        const placeholder = document.getElementById('camPlaceholder');
+        const camBtn = document.getElementById('cameraToggleBtn');
+
+        video.srcObject = stream;
+        video.style.display = 'block';
+        placeholder.style.display = 'none';
+        cameraActive = true;
+        camBtn.textContent = 'STOP CAM';
+        camBtn.className = 'btn btn-danger';
+
+        const cursorEl = document.getElementById('virtualCursor');
+        if (cursorEl) cursorEl.style.display = 'block';
+
+        initFaceMesh();
+      }
+
+      // Automatically turn on audio feedback
+      if (!audioEnabled) {
+        toggleAudioFeedback();
+      }
+      
+      // Mark session as streaming
+      streaming = true;
+      sessionStart = Date.now();
+      totalBlinkCount = 0;
+      focusScores = [];
+      Object.keys(blinkCounts).forEach(k => blinkCounts[k]=0);
+      Object.keys(stateCounts).forEach(k => stateCounts[k]=0);
+      sessionCommands = [];
+      btn.textContent = 'STOP SESSION';
+      btn.className = 'btn btn-danger';
+      badge.textContent = '● LIVE';
+      badge.className = 'status-badge status-live';
+      sessionTimer = setInterval(updateSessionTime, 1000);
+      if (socket) socket.emit('start_stream');
+    } catch (err) {
+      alert('Camera permission is required to start a BCI session: ' + err.message);
+    }
+  } else {
+    // Stop session -> release camera, turn off audio
+    const video = document.getElementById('webcamVideo');
+    const stream = video.srcObject;
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+    }
+    video.srcObject = null;
+    video.style.display = 'none';
+    const placeholder = document.getElementById('camPlaceholder');
+    if (placeholder) placeholder.style.display = 'block';
+    
+    cameraActive = false;
+    const camBtn = document.getElementById('cameraToggleBtn');
+    if (camBtn) {
+      camBtn.textContent = 'START CAM';
+      camBtn.className = 'btn btn-teal';
+    }
+    
+    const cursorEl = document.getElementById('virtualCursor');
+    if (cursorEl) cursorEl.style.display = 'none';
+    
+    if (audioEnabled) {
+      toggleAudioFeedback();
+    }
+    
+    streaming = false;
+    btn.textContent = 'START SESSION';
+    btn.className = 'btn btn-primary';
+    badge.textContent = '● OFFLINE';
+    badge.className = 'status-badge status-off';
+    clearInterval(sessionTimer);
+    if (socket) socket.emit('stop_stream');
+    saveSession();
+  }
+}
+
+function updateSessionTime() {
+  if (!sessionStart) return;
+  const elapsed = Math.floor((Date.now()-sessionStart)/1000);
+  const m = Math.floor(elapsed/60);
+  const s = elapsed % 60;
+  const el = document.getElementById('sessionTime');
+  if (el) el.textContent = `${m}:${String(s).padStart(2,'0')}`;
+}
+
+async function saveSession() {
+  if (!token || token==='offline') return;
+  try {
+    const elapsed = sessionStart ? Math.floor((Date.now()-sessionStart)/1000) : 0;
+    const totalReadings = Object.values(stateCounts).reduce((a,b)=>a+b,0);
+    const dominantState = totalReadings
+      ? Object.entries(stateCounts).sort((a,b)=>b[1]-a[1])[0][0]
+      : currentState;
+    await fetch(`${BACKEND}/api/session/save`, {
+      method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+      body: JSON.stringify({
+        sessionId: 'ns_'+Date.now(),
+        duration: elapsed,
+        blinkCount: totalBlinkCount,
+        dominantState,
+        focusScore: Math.round(stateCounts.focused/(totalReadings||1)*100),
+        stateDistribution: { ...stateCounts },
+        commands: sessionCommands,
+      })
+    });
+    loadSessions();
+  } catch {}
+}
+
+async function loadSessions() {
+  const el = document.getElementById('sessionsList');
+  if (!el) return;
+  if (!token || token==='offline') { el.innerHTML = '<span style="color:var(--muted)">Login to see session history</span>'; return; }
+  try {
+    const r = await fetch(`${BACKEND}/api/sessions`, { headers:{'Authorization':'Bearer '+token} });
+    const d = await r.json();
+    if (!d.sessions?.length) { el.innerHTML = '<span style="color:var(--muted)">No sessions yet — start a session!</span>'; return; }
+    el.innerHTML = d.sessions.map(s => `
+      <div class="stat-row">
+        <span class="stat-label">${new Date(s.startedAt).toLocaleDateString()} ${new Date(s.startedAt).toLocaleTimeString()}</span>
+        <span class="stat-val" style="color:var(--purple2)">${s.dominantState?.toUpperCase()||'--'}</span>
+        <span class="stat-val" style="color:var(--teal);margin-left:16px">${s.focusScore||0}% focus</span>
+        <span class="stat-val" style="color:var(--muted);margin-left:16px">${s.duration||0}s</span>
+      </div>`).join('');
+  } catch { el.innerHTML = '<span style="color:var(--muted)">Could not load (backend offline)</span>'; }
+}
+
+// ─── State Control ────────────────────────────────────────────────────────
+function setStateManual(state) {
+  localState = state;
+  currentState = state;
+  document.querySelectorAll('.state-btn').forEach(b => b.classList.remove('active'));
+  const btn = document.getElementById('sbtn-'+state);
+  if (btn) btn.classList.add('active');
+  const desc = document.getElementById('stateDesc');
+  if (desc) desc.textContent = STATE_DESCS[state];
+  if (socket) socket.emit('set_state', { state });
+  // also call backend
+  fetch(`${BACKEND}/api/state`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({state}) }).catch(()=>{});
+}
+
+// ─── Views ────────────────────────────────────────────────────────────────
+function showView(name, el) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  const view = document.getElementById('view-'+name);
+  if (view) view.classList.add('active');
+  if (el) el.classList.add('active');
+  if (name === 'eeg') { setTimeout(() => { eegFull = initCanvas('eegCanvasFull', 200); }, 100); }
+  if (name === 'sessions') loadSessions();
+  if (name === 'connection') checkConnections();
+}
+
+// ─── Connection check ─────────────────────────────────────────────────────
+async function checkConnections() {
+  // Python
+  try {
+    const r = await fetch('http://localhost:5001/api/health');
+    const d = await r.json();
+    document.getElementById('cs-python').innerHTML = '<div class="dot-ok"></div>ONLINE';
+    document.getElementById('sideEngineStatus').textContent = 'ONLINE :5001';
+    document.getElementById('sideEngineStatus').style.color = 'var(--teal)';
+  } catch {
+    document.getElementById('cs-python').innerHTML = '<div class="dot-err"></div>OFFLINE — run python app.py';
+    document.getElementById('sideEngineStatus').textContent = 'OFFLINE';
+    document.getElementById('sideEngineStatus').style.color = 'var(--red)';
+  }
+  // Node & MongoDB
+  try {
+    const r = await fetch(`${BACKEND}/api/health`);
+    const d = await r.json();
+    document.getElementById('cs-node').innerHTML = '<div class="dot-ok"></div>ONLINE';
+    if (d.mongodb === 'connected') {
+      document.getElementById('cs-mongo').innerHTML = '<div class="dot-ok"></div>CONNECTED';
+    } else {
+      document.getElementById('cs-mongo').innerHTML = '<div class="dot-err"></div>DISCONNECTED (Demo Mode)';
+    }
+  } catch {
+    document.getElementById('cs-node').innerHTML = '<div class="dot-err"></div>OFFLINE — run node server.js';
+    document.getElementById('cs-mongo').innerHTML = '<div class="dot-err"></div>UNKNOWN (Node Offline)';
+  }
+  // WebSocket
+  if (socket?.connected) {
+    document.getElementById('cs-ws').innerHTML = '<div class="dot-ok"></div>CONNECTED';
+  } else {
+    document.getElementById('cs-ws').innerHTML = '<div class="dot-err"></div>DISCONNECTED';
+  }
+}
+
+// ─── Theme Toggling ────────────────────────────────────────────────────────
+function toggleTheme() {
+  const html = document.documentElement;
+  const btn = document.getElementById('themeToggleBtn');
+  if (html.classList.contains('light-mode')) {
+    html.classList.remove('light-mode');
+    btn.textContent = '☀️ LIGHT';
+    localStorage.setItem('ns_theme', 'dark');
+  } else {
+    html.classList.add('light-mode');
+    btn.textContent = '🌙 DARK';
+    localStorage.setItem('ns_theme', 'light');
+  }
+}
+
+// ─── Webcam Gaze Tracking & Blink Commands ──────────────────────────────
+let faceMesh = null;
+let cameraActive = false;
+let eyeClosedFrames = 0;
+let winkLeftFrames = 0;
+let winkRightFrames = 0;
+let lastBlinkTimestamp = 0;
+const EAR_THRESHOLD = 0.22; // wink / blink threshold
+const BLINK_COOLDOWN = 400; // ms
+
+let cursorX = window.innerWidth / 2;
+let cursorY = window.innerHeight / 2;
+
+let lastGazeX = 0;
+let lastGazeY = 0;
+let gazeStillFrames = 0;
+
+function calculateDistance(p1, p2) {
+  return Math.hypot(p1.x - p2.x, p1.y - p2.y, p1.z - p2.z);
+}
+
+function toggleCamera() {
+  const btn = document.getElementById('cameraToggleBtn');
+  const video = document.getElementById('webcamVideo');
+  const placeholder = document.getElementById('camPlaceholder');
+  const canvas = document.getElementById('webcamCanvas');
+  const cursorEl = document.getElementById('virtualCursor');
+  
+  if (!cameraActive) {
+    navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } })
+      .then(stream => {
+        video.srcObject = stream;
+        video.style.display = 'block';
+        placeholder.style.display = 'none';
+        cameraActive = true;
+        btn.textContent = 'STOP CAM';
+        btn.className = 'btn btn-danger';
+        if (cursorEl) cursorEl.style.display = 'block';
+        initFaceMesh();
+      })
+      .catch(err => {
+        alert('Could not access webcam: ' + err.message);
+      });
+  } else {
+    const stream = video.srcObject;
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+    }
+    video.srcObject = null;
+    video.style.display = 'none';
+    placeholder.style.display = 'block';
+    cameraActive = false;
+    btn.textContent = 'START CAM';
+    btn.className = 'btn btn-teal';
+    if (cursorEl) cursorEl.style.display = 'none';
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    document.getElementById('earVal').textContent = '--';
+    document.getElementById('eyeState').textContent = 'Idle';
+    document.getElementById('eyeState').style.color = 'var(--text)';
+  }
+}
+
+let faceLoopRunning = false;
+
+function initFaceMesh() {
+  // The model is created once, but the frame loop ends whenever the camera stops,
+  // so it has to be restarted on every camera start (unless it is still running).
+  if (!faceMesh) {
+    faceMesh = new FaceMesh({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+    });
+    faceMesh.setOptions({
+      maxNumFaces: 1,
+      refineLandmarks: true,
+      minDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    });
+    faceMesh.onResults(onFaceMeshResults);
+  }
+  if (faceLoopRunning) return;
+  faceLoopRunning = true;
+
+  const video = document.getElementById('webcamVideo');
+  const processFrame = async () => {
+    if (!cameraActive) { faceLoopRunning = false; return; }
+    try {
+      await faceMesh.send({ image: video });
+    } catch (e) {
+      console.error(e);
+    }
+    setTimeout(processFrame, 40); // Run at ~25 fps
+  };
+  
+  if (video.readyState >= 2) {
+    processFrame();
+  } else {
+    video.onloadeddata = () => { processFrame(); };
+  }
+}
+
+function triggerVirtualClick(x, y) {
+  const cursorEl = document.getElementById('virtualCursor');
+  let originalDisplay = '';
+  if (cursorEl) {
+    originalDisplay = cursorEl.style.display;
+    cursorEl.style.display = 'none'; // Temporarily hide cursor so we click the element underneath
+  }
+  
+  const el = document.elementFromPoint(x, y);
+  
+  if (cursorEl) {
+    cursorEl.style.display = originalDisplay; // Restore cursor display
+  }
+  
+  if (el) {
+    // Dispatch mouse events sequence to support all frameworks
+    const mousedown = new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y });
+    const mouseup = new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y });
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y });
+    
+    el.dispatchEvent(mousedown);
+    el.dispatchEvent(mouseup);
+    el.dispatchEvent(click);
+    
+    logEyeCommand('single', 'CLICK');
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      el.focus();
+    }
+  }
+  showClickRipple(x, y);
+}
+
+function showClickRipple(x, y) {
+  const rip = document.createElement('div');
+  rip.style.position = 'fixed';
+  rip.style.left = x + 'px';
+  rip.style.top = y + 'px';
+  rip.style.width = '10px';
+  rip.style.height = '10px';
+  rip.style.borderRadius = '50%';
+  rip.style.border = '3px solid var(--purple)';
+  rip.style.boxShadow = '0 0 15px var(--purple)';
+  rip.style.transform = 'translate(-50%, -50%)';
+  rip.style.pointerEvents = 'none';
+  rip.style.zIndex = '999999';
+  rip.style.transition = 'all 0.4s ease-out';
+  document.body.appendChild(rip);
+  
+  setTimeout(() => {
+    rip.style.width = '50px';
+    rip.style.height = '50px';
+    rip.style.opacity = '0';
+  }, 10);
+  
+  setTimeout(() => { rip.remove(); }, 450);
+}
+
+function logEyeCommand(type, cmd) {
+  const blinkEvent = {
+    type: type,
+    command: cmd,
+    duration_ms: 180,
+    ear_ratio: 0.15,
+    timestamp: new Date().toISOString(),
+    confidence: 0.98,
+    isReal: true
+  };
+  handleBlinkEvent(blinkEvent);
+  if (socket && socket.connected && streaming) {
+    socket.emit('blink_event', blinkEvent);
+  }
+}
+
+function onFaceMeshResults(results) {
+  const canvas = document.getElementById('webcamCanvas');
+  const ctx = canvas.getContext('2d');
+  canvas.width = canvas.clientWidth;
+  canvas.height = canvas.clientHeight;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  
+  if (!results.multiFaceLandmarks || !results.multiFaceLandmarks.length) {
+    document.getElementById('eyeState').textContent = 'No Face';
+    document.getElementById('eyeState').style.color = 'var(--red)';
+    return;
+  }
+  
+  const landmarks = results.multiFaceLandmarks[0];
+  const leftTop = landmarks[159];
+  const leftBottom = landmarks[145];
+  const leftOuter = landmarks[33];
+  const leftInner = landmarks[133];
+  
+  const rightTop = landmarks[386];
+  const rightBottom = landmarks[374];
+  const rightOuter = landmarks[263];
+  const rightInner = landmarks[362];
+  
+  const leftVertical = calculateDistance(leftTop, leftBottom);
+  const leftHorizontal = calculateDistance(leftOuter, leftInner);
+  const leftEAR = leftVertical / (leftHorizontal + 1e-6);
+  
+  const rightVertical = calculateDistance(rightTop, rightBottom);
+  const rightHorizontal = calculateDistance(rightOuter, rightInner);
+  const rightEAR = rightVertical / (rightHorizontal + 1e-6);
+  
+  const avgEAR = (leftEAR + rightEAR) / 2;
+  document.getElementById('earVal').textContent = avgEAR.toFixed(3);
+  
+  // Draw landmarks overlay
+  ctx.fillStyle = 'rgba(45, 212, 191, 0.7)';
+  const drawIndices = [159, 145, 33, 133, 386, 374, 263, 362];
+  drawIndices.forEach(idx => {
+    const pt = landmarks[idx];
+    ctx.beginPath();
+    ctx.arc(pt.x * canvas.width, pt.y * canvas.height, 1.5, 0, 2 * Math.PI);
+    ctx.fill();
+  });
+  
+  // Draw Iris center (purple)
+  ctx.fillStyle = 'rgba(167, 139, 250, 0.9)';
+  [468, 473].forEach(idx => {
+    const pt = landmarks[idx];
+    ctx.beginPath();
+    ctx.arc(pt.x * canvas.width, pt.y * canvas.height, 2.5, 0, 2 * Math.PI);
+    ctx.fill();
+  });
+  
+  // Gaze Tracking Logic
+  const leftIris = landmarks[468];
+  const rightIris = landmarks[473];
+  
+  const leftMidX = (landmarks[33].x + landmarks[133].x) / 2;
+  const leftMidY = (landmarks[159].y + landmarks[145].y) / 2;
+  const leftEyeW = Math.abs(landmarks[33].x - landmarks[133].x);
+  const leftEyeH = Math.abs(landmarks[159].y - landmarks[145].y);
+  
+  const rightMidX = (landmarks[362].x + landmarks[263].x) / 2;
+  const rightMidY = (landmarks[386].y + landmarks[374].y) / 2;
+  const rightEyeW = Math.abs(landmarks[362].x - landmarks[263].x);
+  const rightEyeH = Math.abs(landmarks[386].y - landmarks[374].y);
+  
+  // Normalized offset from eye center (gaze direction)
+  const gazeX = ((leftIris.x - leftMidX) / (leftEyeW + 1e-6) + (rightIris.x - rightMidX) / (rightEyeW + 1e-6)) / 2;
+  const gazeY = ((leftIris.y - leftMidY) / (leftEyeH + 1e-6) + (rightIris.y - rightMidY) / (rightEyeH + 1e-6)) / 2;
+  
+  // Interactive Brain State Logic (Dynamic based on Eye movement)
+  const dx = gazeX - lastGazeX;
+  const dy = gazeY - lastGazeY;
+  const gazeDist = Math.hypot(dx, dy);
+  
+  lastGazeX = gazeX;
+  lastGazeY = gazeY;
+  
+  let targetBrainState = currentState;
+  
+  // Map gaze displacement to virtual cursor
+  // Note: Gaze direction is flipped horizontally because camera is mirrored
+  const sensitivityX = -4.5; // Negative to align with real movement directions
+  const sensitivityY = 3.5;
+  
+  let targetX = window.innerWidth / 2 + (gazeX * window.innerWidth * sensitivityX);
+  let targetY = window.innerHeight / 2 + (gazeY * window.innerHeight * sensitivityY);
+  
+  targetX = Math.max(10, Math.min(window.innerWidth - 10, targetX));
+  targetY = Math.max(10, Math.min(window.innerHeight - 10, targetY));
+  
+  // Apply smoothing (Exponential Moving Average)
+  cursorX = cursorX * 0.75 + targetX * 0.25;
+  cursorY = cursorY * 0.75 + targetY * 0.25;
+  
+  const cursorEl = document.getElementById('virtualCursor');
+  if (cursorEl) {
+    cursorEl.style.left = cursorX + 'px';
+    cursorEl.style.top = cursorY + 'px';
+  }
+  
+  // Wink / Blink detection
+  const now = Date.now();
+  const leftClosed = leftEAR < EAR_THRESHOLD;
+  const rightClosed = rightEAR < EAR_THRESHOLD;
+  
+  if (leftClosed && rightClosed) {
+    eyeClosedFrames++;
+    winkLeftFrames = 0;
+    winkRightFrames = 0;
+    document.getElementById('eyeState').textContent = 'Blink';
+    document.getElementById('eyeState').style.color = 'var(--purple)';
+    
+    if (eyeClosedFrames > 8) {
+      targetBrainState = 'drowsy'; // Long eye closure -> Drowsy state
+    }
+  } else if (leftClosed && !rightClosed) {
+    winkLeftFrames++;
+    eyeClosedFrames = 0;
+    winkRightFrames = 0;
+    document.getElementById('eyeState').textContent = 'Wink L';
+    document.getElementById('eyeState').style.color = 'var(--teal)';
+  } else if (rightClosed && !leftClosed) {
+    winkRightFrames++;
+    eyeClosedFrames = 0;
+    winkLeftFrames = 0;
+    document.getElementById('eyeState').textContent = 'Wink R';
+    document.getElementById('eyeState').style.color = 'var(--amber)';
+  } else {
+    // Both eyes open - check previous closed state actions
+    if (eyeClosedFrames > 1 && eyeClosedFrames < 15) {
+      if (now - lastBlinkTimestamp > BLINK_COOLDOWN) {
+        triggerVirtualClick(cursorX, cursorY);
+        lastBlinkTimestamp = now;
+      }
+    }
+    if (winkLeftFrames > 1 && winkLeftFrames < 15) {
+      if (now - lastBlinkTimestamp > BLINK_COOLDOWN) {
+        window.scrollBy({ top: -200, behavior: 'smooth' });
+        logEyeCommand('double', 'SCROLL_UP'); // Mapped to 'double' counter
+        lastBlinkTimestamp = now;
+      }
+    }
+    if (winkRightFrames > 1 && winkRightFrames < 15) {
+      if (now - lastBlinkTimestamp > BLINK_COOLDOWN) {
+        window.scrollBy({ top: 200, behavior: 'smooth' });
+        logEyeCommand('long', 'SCROLL_DOWN'); // Mapped to 'long' counter
+        lastBlinkTimestamp = now;
+      }
+    }
+    eyeClosedFrames = 0;
+    winkLeftFrames = 0;
+    winkRightFrames = 0;
+    
+    document.getElementById('eyeState').textContent = 'Open';
+    document.getElementById('eyeState').style.color = 'var(--green)';
+    
+    // Gaze-based brain state updates
+    if (gazeDist > 0.015) {
+      targetBrainState = 'stressed'; // Rapid eye movement -> Stressed state
+      gazeStillFrames = 0;
+    } else {
+      gazeStillFrames++;
+      if (gazeStillFrames > 60) { // ~2.5 seconds of static gaze
+        targetBrainState = 'relaxed'; // Still eyes -> Relaxed state
+      } else if (gazeStillFrames > 15) {
+        targetBrainState = 'focused'; // Normal gaze -> Focused state
+      }
+    }
+  }
+  
+  if (targetBrainState !== currentState && streaming) {
+    setStateManual(targetBrainState);
+  }
+}
+
+// ─── Web Audio BCI Sonification (Binaural Beats) ─────────────────────────
+let audioCtx = null;
+let leftOsc = null;
+let rightOsc = null;
+let leftGain = null;
+let rightGain = null;
+let audioEnabled = false;
+
+const BAND_CARRIERS = {
+  delta: 140,   // Low grounding sleep-inducing tone
+  theta: 180,   // Meditative creative tone
+  alpha: 210,   // Relaxed focused tone
+  beta: 250,    // High logic processing tone
+  gamma: 320,   // Peak awareness tone
+};
+
+const BAND_DIFFERENCES = {
+  delta: 3.0,   // 3 Hz binaural beat (Delta)
+  theta: 6.0,   // 6 Hz binaural beat (Theta)
+  alpha: 10.0,  // 10 Hz binaural beat (Alpha)
+  beta: 20.0,   // 20 Hz binaural beat (Beta)
+  gamma: 40.0,  // 40 Hz binaural beat (Gamma)
+};
+
+function initAudio() {
+  if (audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  
+  leftOsc = audioCtx.createOscillator();
+  rightOsc = audioCtx.createOscillator();
+  
+  leftGain = audioCtx.createGain();
+  rightGain = audioCtx.createGain();
+  
+  leftGain.gain.setValueAtTime(0, audioCtx.currentTime);
+  rightGain.gain.setValueAtTime(0, audioCtx.currentTime);
+  
+  leftOsc.connect(leftGain);
+  rightOsc.connect(rightGain);
+  
+  const leftPanner = audioCtx.createStereoPanner();
+  leftPanner.pan.setValueAtTime(-1.0, audioCtx.currentTime);
+  leftGain.connect(leftPanner);
+  leftPanner.connect(audioCtx.destination);
+  
+  const rightPanner = audioCtx.createStereoPanner();
+  rightPanner.pan.setValueAtTime(1.0, audioCtx.currentTime);
+  rightGain.connect(rightPanner);
+  rightPanner.connect(audioCtx.destination);
+  
+  leftOsc.type = 'sine';
+  rightOsc.type = 'sine';
+  
+  leftOsc.start(0);
+  rightOsc.start(0);
+}
+
+function toggleAudioFeedback() {
+  const btn = document.getElementById('audioToggleBtn');
+  if (!audioEnabled) {
+    initAudio();
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+    audioEnabled = true;
+    btn.textContent = '🔊 AUDIO';
+    btn.className = 'btn btn-teal';
+  } else {
+    if (leftGain && rightGain) {
+      leftGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.15);
+      rightGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.15);
+    }
+    audioEnabled = false;
+    btn.textContent = '🔇 AUDIO';
+    btn.className = 'btn';
+  }
+}
+
+function updateAudioFeedback(bp, bs) {
+  if (!audioEnabled || !audioCtx) return;
+  
+  const state = bs.state || 'focused';
+  const dominantBand = state === 'focused' ? 'beta' : (state === 'relaxed' ? 'alpha' : (state === 'drowsy' ? 'delta' : (state === 'stressed' ? 'gamma' : 'alpha')));
+  
+  const carrier = BAND_CARRIERS[dominantBand] || 200;
+  const beat = BAND_DIFFERENCES[dominantBand] || 10;
+  
+  leftOsc.frequency.setTargetAtTime(carrier, audioCtx.currentTime, 0.4);
+  rightOsc.frequency.setTargetAtTime(carrier + beat, audioCtx.currentTime, 0.4);
+  
+  const maxGain = 0.08; // Safe and comfortable volume limit
+  const powerFactor = (bp[dominantBand] || 40) / 100;
+  const targetVolume = maxGain * powerFactor;
+  
+  leftGain.gain.setTargetAtTime(targetVolume, audioCtx.currentTime, 0.4);
+  rightGain.gain.setTargetAtTime(targetVolume, audioCtx.currentTime, 0.4);
+}
+
+// ─── Init ──────────────────────────────────────────────────────────────────
+window.addEventListener('load', () => {
+  const savedTheme = localStorage.getItem('ns_theme');
+  if (savedTheme === 'light') {
+    document.documentElement.classList.add('light-mode');
+    const themeBtn = document.getElementById('themeToggleBtn');
+    if (themeBtn) themeBtn.textContent = '🌙 DARK';
+  }
+  
+  startEEGCanvas();
+  if (token) { checkConnections(); }
+});
+
+window.addEventListener('resize', () => {
+  eegCtx = initCanvas('eegCanvas', 90);
+  eegFull = initCanvas('eegCanvasFull', 200);
+});
+</script>
+</body>
+</html>

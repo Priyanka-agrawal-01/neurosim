@@ -1,0 +1,24 @@
+# Node
+node_modules/
+npm-debug.log*
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Runtime logs (keep the folder: start.sh writes into it without creating it)
+logs/*
+!logs/.gitkeep
+*.log
+
+# Secrets / local config
+.env
+.env.*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
