@@ -1210,15 +1210,17 @@ function onFaceMeshResults(results) {
   }
   
   const landmarks = results.multiFaceLandmarks[0];
-  const leftTop = landmarks[159];
-  const leftBottom = landmarks[145];
-  const leftOuter = landmarks[33];
-  const leftInner = landmarks[133];
+  // Left and right are the user's own eyes. The camera image isn't mirrored (only its preview is),
+  // so the user's left eye is on the right side of the image.
+  const leftTop = landmarks[386];
+  const leftBottom = landmarks[374];
+  const leftOuter = landmarks[263];
+  const leftInner = landmarks[362];
   
-  const rightTop = landmarks[386];
-  const rightBottom = landmarks[374];
-  const rightOuter = landmarks[263];
-  const rightInner = landmarks[362];
+  const rightTop = landmarks[159];
+  const rightBottom = landmarks[145];
+  const rightOuter = landmarks[33];
+  const rightInner = landmarks[133];
   
   const leftVertical = calculateDistance(leftTop, leftBottom);
   const leftHorizontal = calculateDistance(leftOuter, leftInner);
@@ -1251,18 +1253,18 @@ function onFaceMeshResults(results) {
   });
   
   // Gaze Tracking Logic
-  const leftIris = landmarks[468];
-  const rightIris = landmarks[473];
+  const leftIris = landmarks[473];
+  const rightIris = landmarks[468];
   
-  const leftMidX = (landmarks[33].x + landmarks[133].x) / 2;
-  const leftMidY = (landmarks[159].y + landmarks[145].y) / 2;
-  const leftEyeW = Math.abs(landmarks[33].x - landmarks[133].x);
-  const leftEyeH = Math.abs(landmarks[159].y - landmarks[145].y);
+  const leftMidX = (leftOuter.x + leftInner.x) / 2;
+  const leftMidY = (leftTop.y + leftBottom.y) / 2;
+  const leftEyeW = Math.abs(leftOuter.x - leftInner.x);
+  const leftEyeH = Math.abs(leftTop.y - leftBottom.y);
   
-  const rightMidX = (landmarks[362].x + landmarks[263].x) / 2;
-  const rightMidY = (landmarks[386].y + landmarks[374].y) / 2;
-  const rightEyeW = Math.abs(landmarks[362].x - landmarks[263].x);
-  const rightEyeH = Math.abs(landmarks[386].y - landmarks[374].y);
+  const rightMidX = (rightOuter.x + rightInner.x) / 2;
+  const rightMidY = (rightTop.y + rightBottom.y) / 2;
+  const rightEyeW = Math.abs(rightOuter.x - rightInner.x);
+  const rightEyeH = Math.abs(rightTop.y - rightBottom.y);
   
   // Normalized offset from eye center (gaze direction)
   const gazeX = ((leftIris.x - leftMidX) / (leftEyeW + 1e-6) + (rightIris.x - rightMidX) / (rightEyeW + 1e-6)) / 2;

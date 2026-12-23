@@ -92,7 +92,8 @@ Then open http://localhost:3001, choose the demo login, click **Start session** 
 |--------|--------|
 | Look around | Moves the cursor |
 | Blink both eyes | Clicks |
-| Wink | Scrolls: one eye scrolls up, the other scrolls down |
+| Wink your left eye | Scrolls up |
+| Wink your right eye | Scrolls down |
 
 ## Deployment
 
