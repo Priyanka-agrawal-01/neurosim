@@ -22,6 +22,8 @@ neurosim/
 │   └── index.html        ← Full React-style dashboard (open in browser)
 │
 ├── logs/                 ← Runtime logs
+├── docker-compose.yml    ← Runs the whole app in containers
+├── .env.example          ← Settings template for deployment
 ├── start.sh              ← Linux/Mac one-click startup
 ├── start.bat             ← Windows one-click startup
 └── README.md
@@ -57,21 +59,56 @@ node server.js
 ```
 
 **Browser:**
-Open `frontend/index.html` directly in your browser.
+Open http://localhost:3001 (the Node backend serves the dashboard).
+
+---
+
+## 🚀 Deployment
+
+### Docker (any server or VPS)
+```bash
+cp .env.example .env    # then set JWT_SECRET in .env
+docker compose up --build -d
+```
+This starts the web server, the Python engine and MongoDB. Only the web server is reachable from outside, on port 3001 (change it with `WEB_PORT`).
+
+### Hosting platforms (Render, Railway, ...)
+Create two services from this repo, plus a MongoDB database (e.g. MongoDB Atlas):
+
+| Service | Dockerfile | Build context | Settings |
+|---------|------------|---------------|----------|
+| Engine | `python-engine/Dockerfile` | `python-engine` | none |
+| Web | `backend/Dockerfile` | project root | `JWT_SECRET`, `MONGODB_URI`, `PYTHON_URL` (full URL of the engine) |
+
+- **Use HTTPS.** Browsers block the webcam on plain `http://`, except on localhost.
+- **Run one copy of the engine.** Each visitor's state is in memory; one copy streams smoothly to about 50 visitors at once on a desktop CPU, and fewer on small free plans.
+
+### Environment variables
+
+| Variable | Used by | Default | Description |
+|----------|---------|---------|-------------|
+| `JWT_SECRET` | Node | random on each start | Signs logins. **Required** when `NODE_ENV=production` |
+| `MONGODB_URI` | Node | `mongodb://127.0.0.1:27017/neurosim` | Without a database, only demo login works |
+| `PYTHON_URL` | Node | `http://127.0.0.1:5001` | Address of the Python engine |
+| `CORS_ORIGIN` | Node | off in production | Set only if another site must call the API |
+| `PORT` | both | `3001` / `5001` | Port to listen on |
+| `HOST` | Python | `127.0.0.1` | Address `python app.py` listens on (Docker uses gunicorn) |
 
 ---
 
 ## 🔌 API Reference
+
+Each connected dashboard has its own simulated brain. Endpoints marked 🔑 need the `session_id` that arrives with every `eeg_data` event, as a query parameter or in the JSON body.
 
 ### Python Engine (port 5001)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/health` | Engine status |
-| GET | `/api/eeg/snapshot` | 256 EEG samples + band powers + brain state |
-| POST | `/api/state` | Set brain state `{ "state": "focused" }` |
-| GET | `/api/session/stats` | Current session statistics |
-| GET | `/api/blinks` | Last 20 blink events |
+| GET | `/api/eeg/snapshot?state=focused` | 256 EEG samples + band powers + brain state |
+| POST | `/api/state` 🔑 | Set brain state `{ "session_id": "...", "state": "focused" }` |
+| GET | `/api/session/stats` 🔑 | Current session statistics |
+| GET | `/api/blinks` 🔑 | Last 20 blink events |
 | POST | `/api/classify` | Classify custom band powers |
 
 ### Node Backend (port 3001)
@@ -85,7 +122,7 @@ Open `frontend/index.html` directly in your browser.
 | POST | `/api/session/save` | JWT | Save session |
 | GET | `/api/analytics` | JWT | User analytics |
 | GET | `/api/eeg/snapshot` | No | Proxies Python engine |
-| POST | `/api/state` | No | Proxies Python engine |
+| POST | `/api/state` 🔑 | No | Proxies Python engine |
 
 ### WebSocket Events (port 3001)
 
@@ -98,6 +135,7 @@ Open `frontend/index.html` directly in your browser.
 - `eeg_data` — Live EEG samples, band powers, brain state (8x/sec)
 - `blink_event` — Blink detected with command
 - `state_updated` — State change confirmed
+- `engine_status` — `{ online: true | false }`; the dashboard simulates locally while the engine is offline
 
 ---
 

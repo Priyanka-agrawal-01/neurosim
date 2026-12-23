@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
 <title>NeuroSim — Brain-Computer Interface</title>
 <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet"/>
-<script src="https://cdn.socket.io/4.6.0/socket.io.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+<!-- Served by our own backend, so the live stream doesn't depend on a CDN -->
+<script src="/socket.io/socket.io.min.js"></script>
+<script>if (location.protocol === 'file:') document.write('<script src="http://localhost:3001/socket.io/socket.io.min.js"><\/script>');</script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous" defer></script>
 <style>
 :root {
   --bg: #050810; --bg2: #090d1a; --surface: #0d1225;
@@ -218,7 +219,7 @@ canvas{display:block;width:100%;border-radius:2px;}
     <div class="nav-item" onclick="showView('connection',this)"><span class="nav-icon">🔌</span>CONNECTION</div>
     <div style="margin-top:auto;padding:12px;font-family:var(--mono);font-size:9px;color:var(--muted);line-height:1.8;border-top:1px solid var(--border);margin-top:16px">
       PYTHON ENGINE<br><span id="sideEngineStatus" style="color:var(--muted)">CHECKING...</span><br><br>
-      NODE BACKEND<br><span style="color:var(--teal)">LOCALHOST:3001</span><br><br>
+      NODE BACKEND<br><span id="sideBackendHost" style="color:var(--teal)">--</span><br><br>
       SESSION<br><span id="sideSessionId" style="color:var(--purple2)">--</span>
     </div>
   </aside>
@@ -396,11 +397,11 @@ canvas{display:block;width:100%;border-radius:2px;}
     <div id="view-connection" class="view">
       <div class="card">
         <div class="card-header"><span class="card-title">// SYSTEM CONNECTION STATUS</span></div>
-        <div class="conn-row"><span class="conn-label">PYTHON ENGINE (port 5001)</span><span class="conn-status" id="cs-python"><div class="dot-wait"></div>CHECKING</span></div>
-        <div class="conn-row"><span class="conn-label">NODE BACKEND (port 3001)</span><span class="conn-status" id="cs-node"><div class="dot-wait"></div>CHECKING</span></div>
+        <div class="conn-row"><span class="conn-label">PYTHON ENGINE</span><span class="conn-status" id="cs-python"><div class="dot-wait"></div>CHECKING</span></div>
+        <div class="conn-row"><span class="conn-label">NODE BACKEND</span><span class="conn-status" id="cs-node"><div class="dot-wait"></div>CHECKING</span></div>
         <div class="conn-row"><span class="conn-label">WEBSOCKET</span><span class="conn-status" id="cs-ws"><div class="dot-wait"></div>CONNECTING</span></div>
         <div class="conn-row"><span class="conn-label">MONGODB</span><span class="conn-status" id="cs-mongo"><div class="dot-wait"></div>CHECKING</span></div>
-        <div style="margin-top:20px;padding:16px;background:var(--bg2);border-radius:2px">
+        <div id="setupHelp" style="margin-top:20px;padding:16px;background:var(--bg2);border-radius:2px">
           <div style="font-family:var(--mono);font-size:9px;color:var(--muted);margin-bottom:10px;letter-spacing:.1em">SETUP INSTRUCTIONS</div>
           <div style="font-family:var(--mono);font-size:11px;color:var(--muted2);line-height:2.2">
             <span style="color:var(--teal)">1.</span> cd neurosim/python-engine<br>
@@ -457,8 +458,9 @@ let focusScores = [];
 let stateCounts = { focused:0, relaxed:0, drowsy:0, stressed:0 };
 let sessionCommands = [];
 let realEEGQueue = [];
-const BACKEND = 'http://localhost:3001';
-const WS_URL = 'http://localhost:3001';
+let engineOnline = null; // Python engine reachable through the backend; null = not known yet
+// The backend serves this page, so use whatever address it was opened from (a file has none)
+const BACKEND = location.protocol === 'file:' ? 'http://localhost:3001' : location.origin;
 
 const STATE_DESCS = {
   focused: 'Beta waves dominant (13–30 Hz). High engagement index. Low theta/alpha ratio. Typical of active problem solving.',
@@ -471,6 +473,7 @@ const STATE_DESCS = {
 function showApp() {
   document.getElementById('authOverlay').style.display = 'none';
   document.getElementById('appRoot').style.display = 'grid';
+  window.dispatchEvent(new Event('resize')); // the EEG canvases had no width while the app was hidden
   document.getElementById('userTag').textContent = username?.toUpperCase() || 'USER';
   initSocket();
   startLocalEEG();
@@ -533,19 +536,38 @@ if (token) { username = localStorage.getItem('ns_user') || 'user'; showApp(); }
 // ─── WebSocket ────────────────────────────────────────────────────────────
 function initSocket() {
   try {
-    socket = io(WS_URL, { transports: ['websocket','polling'], timeout: 3000 });
+    socket = io(BACKEND, { transports: ['websocket','polling'], timeout: 3000 });
     socket.on('connect', () => {
       document.getElementById('cs-ws').innerHTML = '<div class="dot-ok"></div>CONNECTED';
+      // The backend sees a reconnect as a new visitor, so carry on the running session
+      if (streaming) {
+        socket.emit('set_state', { state: localState });
+        socket.emit('start_stream');
+      }
     });
     socket.on('disconnect', () => {
       document.getElementById('cs-ws').innerHTML = '<div class="dot-err"></div>DISCONNECTED';
+      setEngineOnline(false);
     });
+    socket.on('connect_error', () => setEngineOnline(false));
+    socket.on('engine_status', d => setEngineOnline(d.online));
     socket.on('eeg_data', handleEEGData);
     socket.on('blink_event', handleBlinkEvent);
     socket.on('state_updated', d => { currentState = d.state; });
   } catch(e) {
     console.log('Socket not available — using local simulation');
+    setEngineOnline(false);
   }
+}
+
+function setEngineOnline(online) {
+  engineOnline = online;
+  const side = document.getElementById('sideEngineStatus');
+  side.textContent = online ? 'ONLINE' : 'OFFLINE';
+  side.style.color = online ? 'var(--teal)' : 'var(--red)';
+  document.getElementById('cs-python').innerHTML = online
+    ? '<div class="dot-ok"></div>ONLINE'
+    : '<div class="dot-err"></div>OFFLINE — using built-in simulation';
 }
 
 // ─── Local EEG Simulation (fallback when Python offline) ─────────────────
@@ -609,8 +631,7 @@ function localBlinkEvent() {
 
 function startLocalEEG() {
   setInterval(() => {
-    if (!streaming) return;
-    if (socket && socket.connected) return;
+    if (!streaming || engineOnline) return;
     const bp = localBandPowers();
     const bs = localClassify(bp);
     const blink = localBlinkEvent();
@@ -681,10 +702,6 @@ function handleEEGData(data) {
   if (apeak) apeak.textContent = (Math.abs(cur)*130).toFixed(1) + ' μV';
   const arms = document.getElementById('ampRms');
   if (arms) arms.textContent = (Math.abs(cur)*70).toFixed(1) + ' μV';
-
-  // Sidebar state
-  document.getElementById('sideEngineStatus').style.color = 'var(--teal)';
-  document.getElementById('sideEngineStatus').textContent = 'ONLINE :5001';
 }
 
 function handleBlinkEvent(blink) {
@@ -929,6 +946,7 @@ async function loadSessions() {
   if (!token || token==='offline') { el.innerHTML = '<span style="color:var(--muted)">Login to see session history</span>'; return; }
   try {
     const r = await fetch(`${BACKEND}/api/sessions`, { headers:{'Authorization':'Bearer '+token} });
+    if (r.status === 401) return logout(); // login expired
     const d = await r.json();
     if (!d.sessions?.length) { el.innerHTML = '<span style="color:var(--muted)">No sessions yet — start a session!</span>'; return; }
     el.innerHTML = d.sessions.map(s => `
@@ -951,8 +969,6 @@ function setStateManual(state) {
   const desc = document.getElementById('stateDesc');
   if (desc) desc.textContent = STATE_DESCS[state];
   if (socket) socket.emit('set_state', { state });
-  // also call backend
-  fetch(`${BACKEND}/api/state`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({state}) }).catch(()=>{});
 }
 
 // ─── Views ────────────────────────────────────────────────────────────────
@@ -969,18 +985,6 @@ function showView(name, el) {
 
 // ─── Connection check ─────────────────────────────────────────────────────
 async function checkConnections() {
-  // Python
-  try {
-    const r = await fetch('http://localhost:5001/api/health');
-    const d = await r.json();
-    document.getElementById('cs-python').innerHTML = '<div class="dot-ok"></div>ONLINE';
-    document.getElementById('sideEngineStatus').textContent = 'ONLINE :5001';
-    document.getElementById('sideEngineStatus').style.color = 'var(--teal)';
-  } catch {
-    document.getElementById('cs-python').innerHTML = '<div class="dot-err"></div>OFFLINE — run python app.py';
-    document.getElementById('sideEngineStatus').textContent = 'OFFLINE';
-    document.getElementById('sideEngineStatus').style.color = 'var(--red)';
-  }
   // Node & MongoDB
   try {
     const r = await fetch(`${BACKEND}/api/health`);
@@ -992,7 +996,7 @@ async function checkConnections() {
       document.getElementById('cs-mongo').innerHTML = '<div class="dot-err"></div>DISCONNECTED (Demo Mode)';
     }
   } catch {
-    document.getElementById('cs-node').innerHTML = '<div class="dot-err"></div>OFFLINE — run node server.js';
+    document.getElementById('cs-node').innerHTML = '<div class="dot-err"></div>OFFLINE';
     document.getElementById('cs-mongo').innerHTML = '<div class="dot-err"></div>UNKNOWN (Node Offline)';
   }
   // WebSocket
@@ -1470,6 +1474,10 @@ function updateAudioFeedback(bp, bs) {
 
 // ─── Init ──────────────────────────────────────────────────────────────────
 window.addEventListener('load', () => {
+  document.getElementById('sideBackendHost').textContent = new URL(BACKEND).host.toUpperCase();
+  // Setup steps are only useful to someone running the servers themselves
+  if (!['', 'localhost', '127.0.0.1'].includes(location.hostname)) document.getElementById('setupHelp').style.display = 'none';
+
   const savedTheme = localStorage.getItem('ns_theme');
   if (savedTheme === 'light') {
     document.documentElement.classList.add('light-mode');

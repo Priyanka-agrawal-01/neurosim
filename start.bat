@@ -49,13 +49,13 @@ echo.
 echo  ─────────────────────────────────
 echo  ✅ NeuroSim is running!
 echo.
-echo  Open frontend: %ROOT%frontend\index.html
+echo  Open the app:  http://localhost:3001
 echo  Python API:    http://localhost:5001/api/health
 echo  Node API:      http://localhost:3001/api/health
 echo  ─────────────────────────────────
 echo.
 
-:: Open frontend in browser
-start "" "%ROOT%frontend\index.html"
+:: Open the app in browser
+start "" "http://localhost:3001"
 
 pause

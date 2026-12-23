@@ -8,23 +8,21 @@ NeuroSim Python Engine
 
 from flask import Flask, jsonify, request
 from flask_socketio import SocketIO, emit
-from flask_cors import CORS
 import numpy as np
 from scipy import signal as scipy_signal
 import sys
 import threading
 import time
 import random
-import json
+import uuid
 from datetime import datetime
 from collections import deque
-import joblib
 import os
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = 'neurosim-secret-2024'
-CORS(app, origins="*")
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
+# Only the Node backend talks to this server, so no cross-origin access is allowed.
+# async_handlers=False runs each client's events in order, so a quick stop/start can't be swapped.
+socketio = SocketIO(app, async_mode='threading', async_handlers=False)
 
 # ─── EEG Signal Generator ───────────────────────────────────────────────────
 
@@ -219,7 +217,7 @@ class SessionManager:
         self.sessions = {}
 
     def create_session(self, user_id='demo'):
-        sid = f"session_{int(time.time())}_{random.randint(1000,9999)}"
+        sid = f"session_{uuid.uuid4().hex}"  # unguessable: the REST API uses it to pick a visitor
         self.sessions[sid] = {
             'id': sid,
             'user_id': user_id,
@@ -230,6 +228,9 @@ class SessionManager:
             'commands': [],
         }
         return sid
+
+    def remove_session(self, sid):
+        self.sessions.pop(sid, None)
 
     def update(self, sid, state, blink=None):
         if sid not in self.sessions:
@@ -258,75 +259,105 @@ class SessionManager:
         }
 
 
-# ─── Global instances ────────────────────────────────────────────────────────
+# ─── Visitors ────────────────────────────────────────────────────────────────
 
-eeg = EEGSimulator()
 classifier = BrainStateClassifier()
-blink_sim = BlinkSimulator()
 session_mgr = SessionManager()
 
-current_session_id = session_mgr.create_session()
-stream_stop = None  # threading.Event of the running stream thread; None or set = not streaming
-stream_lock = threading.Lock()
+
+class Visitor:
+    """One connected dashboard: its own brain signal, blinks, session stats and stream thread"""
+
+    def __init__(self, sid):
+        self.sid = sid  # Socket.IO id, also the room its events are sent to
+        self.eeg = EEGSimulator()
+        self.blink_sim = BlinkSimulator()
+        self.session_id = session_mgr.create_session()
+        self.stream_stop = None  # threading.Event of the running stream thread; None or set = not streaming
+        self.closed = False
+        self.lock = threading.Lock()
+
+    def start_streaming(self):
+        """Start the stream thread unless one is already running"""
+        with self.lock:
+            if self.closed or (self.stream_stop is not None and not self.stream_stop.is_set()):
+                return
+            # Each thread gets its own stop event, so a thread still finishing after a stop can't be revived
+            self.stream_stop = threading.Event()
+            threading.Thread(target=self.stream_loop, args=(self.stream_stop,), daemon=True).start()
+
+    def stop_streaming(self):
+        with self.lock:
+            if self.stream_stop is not None:
+                self.stream_stop.set()
+
+    def close(self):
+        """Stop for good once the visitor has left"""
+        self.closed = True
+        self.stop_streaming()
+        session_mgr.remove_session(self.session_id)
+
+    def stats(self):
+        return session_mgr.get_stats(self.session_id)
+
+    def stream_loop(self, stop):
+        while not stop.is_set():
+            try:
+                # Generate EEG batch
+                samples = self.eeg.generate_batch(16)
+                band_powers = self.eeg.get_band_powers()
+                brain_state = classifier.classify(band_powers)
+
+                # Simulate blink
+                blink_event = self.blink_sim.simulate_blink_event()
+
+                # Update session
+                session_mgr.update(self.session_id, brain_state['state'], blink_event)
+
+                # Auto-drift state for demo realism
+                if random.random() < 0.003:
+                    self.eeg.set_state(random.choice(BrainStateClassifier.STATES))
+
+                payload = {
+                    'samples': samples,
+                    'band_powers': band_powers,
+                    'brain_state': brain_state,
+                    'blink': blink_event,
+                    'session_id': self.session_id,
+                    'timestamp': datetime.now().isoformat(),
+                }
+
+                socketio.emit('eeg_data', payload, to=self.sid)
+
+                if blink_event:
+                    socketio.emit('blink_event', blink_event, to=self.sid)
+
+            except Exception as e:
+                print(f"Stream error: {e}")
+
+            stop.wait(0.125)  # ~8 updates/sec; returns early on stop
 
 
-# ─── Streaming Loop ──────────────────────────────────────────────────────────
-
-def start_streaming():
-    """Start the stream thread unless one is already running"""
-    global stream_stop
-    with stream_lock:
-        if stream_stop is not None and not stream_stop.is_set():
-            return
-        # Each thread gets its own stop event, so a thread still finishing after a stop can't be revived
-        stream_stop = threading.Event()
-        threading.Thread(target=stream_loop, args=(stream_stop,), daemon=True).start()
-
-def stop_streaming():
-    with stream_lock:
-        if stream_stop is not None:
-            stream_stop.set()
-
-def stream_loop(stop):
-    while not stop.is_set():
-        try:
-            # Generate EEG batch
-            samples = eeg.generate_batch(16)
-            band_powers = eeg.get_band_powers()
-            brain_state = classifier.classify(band_powers)
-
-            # Simulate blink
-            blink_event = blink_sim.simulate_blink_event()
-
-            # Update session
-            session_mgr.update(current_session_id, brain_state['state'], blink_event)
-
-            # Auto-drift state for demo realism
-            if random.random() < 0.003:
-                states = ['focused', 'relaxed', 'drowsy', 'stressed']
-                eeg.set_state(random.choice(states))
-
-            payload = {
-                'samples': samples,
-                'band_powers': band_powers,
-                'brain_state': brain_state,
-                'blink': blink_event,
-                'session_id': current_session_id,
-                'timestamp': datetime.now().isoformat(),
-            }
-
-            socketio.emit('eeg_data', payload)
-
-            if blink_event:
-                socketio.emit('blink_event', blink_event)
-
-        except Exception as e:
-            print(f"Stream error: {e}")
-
-        stop.wait(0.125)  # ~8 updates/sec; returns early on stop
+visitors = {}  # Socket.IO id -> Visitor
 
 
 # ─── REST API Routes ─────────────────────────────────────────────────────────
+
+def json_body():
+    """The request's JSON object, or {} if the body is missing or not an object"""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+def requested_visitor():
+    """The connected visitor named by session_id (query string or JSON body), or None"""
+    session_id = request.args.get('session_id') or json_body().get('session_id')
+    return next((v for v in list(visitors.values()) if v.session_id == session_id), None)
+
+def unknown_session():
+    return jsonify({'error': 'Unknown session_id - use the one sent with eeg_data'}), 404
+
+def unknown_state():
+    return jsonify({'error': f"state must be one of: {', '.join(BrainStateClassifier.STATES)}"}), 400
 
 @app.route('/api/health')
 def health():
@@ -334,30 +365,46 @@ def health():
 
 @app.route('/api/session/start', methods=['POST'])
 def start_session():
-    global current_session_id
-    current_session_id = session_mgr.create_session()
-    start_streaming()
-    return jsonify({'session_id': current_session_id, 'status': 'streaming'})
+    visitor = requested_visitor()
+    if visitor is None:
+        return unknown_session()
+    visitor.start_streaming()
+    return jsonify({'session_id': visitor.session_id, 'status': 'streaming'})
 
 @app.route('/api/session/stop', methods=['POST'])
 def stop_session():
-    stop_streaming()
-    stats = session_mgr.get_stats(current_session_id)
-    return jsonify({'status': 'stopped', 'stats': stats})
+    visitor = requested_visitor()
+    if visitor is None:
+        return unknown_session()
+    visitor.stop_streaming()
+    return jsonify({'status': 'stopped', 'stats': visitor.stats()})
 
 @app.route('/api/session/stats')
 def session_stats():
-    return jsonify(session_mgr.get_stats(current_session_id))
+    visitor = requested_visitor()
+    if visitor is None:
+        return unknown_session()
+    return jsonify(visitor.stats())
 
 @app.route('/api/state', methods=['POST'])
 def set_state():
-    data = request.get_json()
-    state = data.get('state', 'focused')
-    eeg.set_state(state)
+    visitor = requested_visitor()
+    if visitor is None:
+        return unknown_session()
+    state = json_body().get('state', 'focused')
+    if state not in BrainStateClassifier.STATES:
+        return unknown_state()
+    visitor.eeg.set_state(state)
     return jsonify({'state': state, 'status': 'updated'})
 
 @app.route('/api/eeg/snapshot')
 def eeg_snapshot():
+    """One second of signal for ?state= (default focused), independent of any visitor"""
+    state = request.args.get('state', 'focused')
+    if state not in BrainStateClassifier.STATES:
+        return unknown_state()
+    eeg = EEGSimulator()
+    eeg.set_state(state)
     samples = eeg.generate_batch(256)
     band_powers = eeg.get_band_powers()
     brain_state = classifier.classify(band_powers)
@@ -371,47 +418,64 @@ def eeg_snapshot():
 
 @app.route('/api/blinks')
 def get_blinks():
-    return jsonify({'blinks': blink_sim.blink_history[-20:]})
+    visitor = requested_visitor()
+    if visitor is None:
+        return unknown_session()
+    return jsonify({'blinks': visitor.blink_sim.blink_history[-20:]})
 
 @app.route('/api/classify', methods=['POST'])
 def classify_manual():
     """Manually classify from provided band powers"""
-    data = request.get_json()
-    band_powers = data.get('band_powers', {})
-    result = classifier.classify(band_powers)
-    return jsonify(result)
+    band_powers = json_body().get('band_powers')
+    if not isinstance(band_powers, dict) or not all(type(v) in (int, float) for v in band_powers.values()):
+        return jsonify({'error': 'band_powers must be an object of numbers'}), 400
+    return jsonify(classifier.classify(band_powers))
 
 
 # ─── WebSocket Events ─────────────────────────────────────────────────────────
 
 @socketio.on('connect')
 def on_connect():
-    print(f"Client connected: {request.sid}")
-    emit('connected', {'message': 'NeuroSim engine ready', 'session': current_session_id})
+    visitor = visitors[request.sid] = Visitor(request.sid)
+    print(f"Client connected: {request.sid} ({len(visitors)} online)")
+    emit('connected', {'message': 'NeuroSim engine ready', 'session': visitor.session_id})
 
 @socketio.on('disconnect')
 def on_disconnect():
-    print(f"Client disconnected: {request.sid}")
+    visitor = visitors.pop(request.sid, None)
+    if visitor:
+        visitor.close()
+    print(f"Client disconnected: {request.sid} ({len(visitors)} online)")
 
 @socketio.on('set_state')
 def on_set_state(data):
-    state = data.get('state', 'focused')
-    eeg.set_state(state)
+    visitor = visitors.get(request.sid)
+    state = data.get('state') if isinstance(data, dict) else None
+    if visitor is None or state not in BrainStateClassifier.STATES:
+        return
+    visitor.eeg.set_state(state)
     emit('state_updated', {'state': state})
 
 @socketio.on('start_stream')
 def on_start_stream():
-    start_streaming()
-    emit('stream_started', {'session_id': current_session_id})
+    visitor = visitors.get(request.sid)
+    if visitor:
+        visitor.start_streaming()
+        emit('stream_started', {'session_id': visitor.session_id})
 
 @socketio.on('stop_stream')
 def on_stop_stream():
-    stop_streaming()
-    emit('stream_stopped', {'stats': session_mgr.get_stats(current_session_id)})
+    visitor = visitors.get(request.sid)
+    if visitor:
+        visitor.stop_streaming()
+        emit('stream_stopped', {'stats': visitor.stats()})
 
 
+# Local development server. In production gunicorn serves `app` instead (see Dockerfile).
 if __name__ == '__main__':
     # Windows falls back to cp1252 when output is redirected (e.g. start.sh logging to a file), which can't encode emoji
     sys.stdout.reconfigure(encoding='utf-8')
-    print("🧠 NeuroSim Python Engine starting on http://localhost:5001")
-    socketio.run(app, host='0.0.0.0', port=5001, debug=False, allow_unsafe_werkzeug=True)
+    host = os.environ.get('HOST', '127.0.0.1')
+    port = int(os.environ.get('PORT', 5001))
+    print(f"🧠 NeuroSim Python Engine starting on http://{host}:{port}")
+    socketio.run(app, host=host, port=port, debug=False, allow_unsafe_werkzeug=True)

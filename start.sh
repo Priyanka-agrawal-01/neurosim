@@ -90,7 +90,7 @@ echo ""
 echo -e "${YELLOW}  ─────────────────────────────────────────────────${NC}"
 echo -e "${GREEN}  ✅ NeuroSim is running!${NC}"
 echo ""
-echo -e "  ${CYAN}Open frontend:${NC}  $ROOT/frontend/index.html"
+echo -e "  ${CYAN}Open the app:${NC}   http://localhost:3001"
 echo -e "  ${CYAN}Python API:${NC}     http://localhost:5001/api/health"
 echo -e "  ${CYAN}Node API:${NC}       http://localhost:3001/api/health"
 echo ""
@@ -104,9 +104,9 @@ echo ""
 
 # Open browser if possible
 if command -v xdg-open &>/dev/null; then
-  xdg-open "$ROOT/frontend/index.html" 2>/dev/null &
+  xdg-open "http://localhost:3001" 2>/dev/null &
 elif command -v open &>/dev/null; then
-  open "$ROOT/frontend/index.html" 2>/dev/null &
+  open "http://localhost:3001" 2>/dev/null &
 fi
 
 # Wait and cleanup on exit
