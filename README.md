@@ -97,26 +97,31 @@ Then open http://localhost:3001, choose the demo login, click **Start session** 
 
 ## Deployment
 
+### Render (free plan)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/Priyanka-agrawal-01/neurosim)
+
+[`render.yaml`](render.yaml) sets everything up as one service and generates `JWT_SECRET` for you. Render asks for `MONGODB_URI`: paste the connection string of a MongoDB database, such as a free MongoDB Atlas one. Without it, only the demo login works.
+
+Free services go to sleep after 15 minutes without visitors, and the next visitor waits about a minute for the site to wake up.
+
 ### Docker
+
+To run the web server, the Python engine and MongoDB on your own server:
 
 ```bash
 cp .env.example .env    # then set JWT_SECRET in .env
 docker compose up --build -d
 ```
 
-This starts the web server, the Python engine and MongoDB. Only the web server is reachable from outside, on port 3001 (change it with `WEB_PORT`).
+Only the web server is reachable from outside, on port 3001 (change it with `WEB_PORT`).
 
-### Hosting platforms (Render, Railway and similar)
+To run the app as a single container instead, for example on another hosting platform, use the `Dockerfile` in the project root and set the variables below.
 
-Create two services from this repo, plus a MongoDB database such as MongoDB Atlas:
-
-| Service | Dockerfile | Build context | Settings |
-|---------|------------|---------------|----------|
-| Engine | `python-engine/Dockerfile` | `python-engine` | none |
-| Web | `backend/Dockerfile` | project root | `JWT_SECRET`, `MONGODB_URI`, `PYTHON_URL` (full URL of the engine) |
+### Good to know
 
 - **Use HTTPS.** Browsers block the webcam on plain `http://`, except on localhost.
-- **Run one copy of the engine.** Visitor state is kept in memory. One copy streams smoothly to about 50 visitors at once on a desktop CPU, and fewer on small free plans.
+- **Run one copy of the engine.** Visitor state is kept in memory. One copy streams smoothly to about 50 visitors at once on a desktop CPU, and only a few on small free plans.
 
 ### Environment variables
 

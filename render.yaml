@@ -1,0 +1,14 @@
+# Render Blueprint: https://render.com/deploy?repo=https://github.com/Priyanka-agrawal-01/neurosim
+services:
+  - type: web
+    name: neurosim
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true
+      # MongoDB Atlas connection string. Without it, only the demo login works.
+      - key: MONGODB_URI
+        sync: false
