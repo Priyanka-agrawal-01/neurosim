@@ -163,6 +163,7 @@ canvas{display:block;width:100%;border-radius:2px;}
 .fade-in{animation:fadeIn .4s ease forwards;}
 
 .section-label{font-family:var(--mono);font-size:9px;color:var(--muted);letter-spacing:.14em;margin-bottom:12px;opacity:.7;}
+.gaze-target { outline: 2px solid var(--teal); outline-offset: 3px; }
 </style>
 </head>
 <body>
@@ -248,7 +249,7 @@ canvas{display:block;width:100%;border-radius:2px;}
           </div>
           <div style="padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 2px;">
             <div style="color: var(--purple2); font-weight: 700; margin-bottom: 4px;">👁️ BOTH EYES BLINK</div>
-            <div style="color: var(--muted);">Close both eyes for half a second to CLICK. Normal blinks are ignored.</div>
+            <div style="color: var(--muted);">Close both eyes for half a second, then open them, to CLICK the outlined button. Normal blinks are ignored.</div>
           </div>
           <div style="padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 2px;">
             <div style="color: var(--amber); font-weight: 700; margin-bottom: 4px;">😉 WINK LEFT EYE</div>
@@ -987,11 +988,13 @@ const EYES = {
 
 // How open an eye is gets compared with how open that eye usually is, because eye shapes
 // differ too much for one fixed limit.
-const BOTH_CLOSED = 0.5;      // blink: both eyes are less than half as open as usual
+const CLOSED_MIN = 0.5;       // blink: both eyes are less than half as open as usual. Closed eyes
+const CLOSED_MAX = 0.7;       // look partly open for some people, so the limit can rise to this
 const WINK_CLOSED = 0.85;     // wink: the closed eye often looks partly open to the tracker,
 const WINK_CONTRAST = 0.72;   // so it only has to be clearly less open than the other one
-const CLICK_MIN_MS = 250;     // ordinary blinks are shorter than this
-const CLICK_MAX_MS = 1500;    // longer means resting your eyes
+const CLICK_MIN_MS = 300;     // ordinary blinks are shorter than this
+const CLICK_MAX_MS = 3000;    // longer means resting your eyes
+const CLICK_REACH = 120;      // pixels: a click goes to the nearest button this close to the cursor
 const WINK_MS = 250;
 const CALIBRATION_MS = 2500;
 const GAZE_RANGE_X = 4.5;     // screen widths per eye width the iris moves
@@ -1005,6 +1008,7 @@ let eyeTracking = null; // what has been learned about the user's eyes since the
 function newEyeTracking() {
   return {
     openness: { left: [], right: [] },
+    lowest: 1, // how open the eyes looked in recent blinks
     startedAt: null, gazeSamples: [], center: null, // calibration
     eyes: 'open', since: 0, acted: false, clickAt: null, trail: [],
     lastFrame: 0, lastMove: 0,
@@ -1084,6 +1088,7 @@ function stopCamera() {
   video.srcObject = null;
   video.style.display = 'none';
   showCameraMessage('CAMERA OFFLINE');
+  setGazeTarget(null);
   cameraActive = false;
   btn.textContent = 'START CAM';
   btn.className = 'btn btn-teal';
@@ -1142,34 +1147,48 @@ function initFaceMesh() {
   }
 }
 
+// Eye tracking is only accurate to within a button or so, so a click goes to the nearest one
+function clickTargetNear(x, y) {
+  let nearest = null;
+  let nearestDistance = CLICK_REACH;
+  document.querySelectorAll('button:not(:disabled), input, a[href], [onclick]').forEach(el => {
+    const box = el.getBoundingClientRect();
+    const distance = Math.hypot(
+      Math.max(box.left - x, 0, x - box.right),
+      Math.max(box.top - y, 0, y - box.bottom)
+    );
+    if (distance > nearestDistance || (nearest && distance === nearestDistance)) return;
+    // Skip buttons that are hidden, off the screen or underneath something else
+    if (!el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) return;
+    nearest = el;
+    nearestDistance = distance;
+  });
+  return nearest;
+}
+
+let gazeTarget = null; // the button that a click would press, shown with an outline
+function setGazeTarget(el) {
+  if (el === gazeTarget) return;
+  if (gazeTarget) gazeTarget.classList.remove('gaze-target');
+  if (el) el.classList.add('gaze-target');
+  gazeTarget = el;
+}
+
 function triggerVirtualClick(x, y) {
-  const cursorEl = document.getElementById('virtualCursor');
-  let originalDisplay = '';
-  if (cursorEl) {
-    originalDisplay = cursorEl.style.display;
-    cursorEl.style.display = 'none'; // Temporarily hide cursor so we click the element underneath
-  }
-  
-  const el = document.elementFromPoint(x, y);
-  
-  if (cursorEl) {
-    cursorEl.style.display = originalDisplay; // Restore cursor display
-  }
-  
+  const el = clickTargetNear(x, y);
+  showCameraMessage(el ? 'CLICK' : 'NO BUTTON NEAR THE CURSOR', 1200);
   if (el) {
-    // Dispatch mouse events sequence to support all frameworks
-    const mousedown = new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y });
-    const mouseup = new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y });
-    const click = new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y });
-    
-    el.dispatchEvent(mousedown);
-    el.dispatchEvent(mouseup);
-    el.dispatchEvent(click);
-    
-    logEyeCommand('single', 'CLICK');
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      el.focus();
+    const box = el.getBoundingClientRect();
+    if (x < box.left || x > box.right || y < box.top || y > box.bottom) {
+      x = box.left + box.width / 2;
+      y = box.top + box.height / 2;
     }
+    logEyeCommand('single', 'CLICK');
+    // Dispatch mouse events sequence to support all frameworks
+    ['mousedown', 'mouseup', 'click'].forEach(type => {
+      el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }));
+    });
+    if (el.tagName === 'INPUT') el.focus();
   }
   showClickRipple(x, y);
 }
@@ -1265,19 +1284,26 @@ function onFaceMeshResults(results) {
   const gazeX = (left.gazeX + right.gazeX) / 2;
   const gazeY = (left.gazeY + right.gazeY) / 2;
 
+  const lessOpen = Math.min(leftOpen, rightOpen);
+  const moreOpen = Math.max(leftOpen, rightOpen);
+  const seconds = tracking.lastFrame ? Math.max(now - tracking.lastFrame, 1) / 1000 : 0;
+  tracking.lowest = Math.min(moreOpen, tracking.lowest + seconds * 0.01); // slowly forgets old blinks
+
   if (!tracking.center) {
-    calibrateGaze(tracking, now, gazeX, gazeY, Math.min(leftOpen, rightOpen) > 0.8);
+    tracking.lastFrame = now;
+    calibrateGaze(tracking, now, gazeX, gazeY, lessOpen > 0.8);
     return;
   }
 
   // Open, blinking or winking?
-  const lessOpen = Math.min(leftOpen, rightOpen);
-  const moreOpen = Math.max(leftOpen, rightOpen);
+  let closedLimit = Math.max(CLOSED_MIN, Math.min(CLOSED_MAX, tracking.lowest + (1 - tracking.lowest) * 0.4));
+  if (tracking.eyes === 'closed') closedLimit += 0.05; // so that flicker doesn't cut a closure short
   let eyes = 'open';
-  if (moreOpen < BOTH_CLOSED) {
+  if (moreOpen < closedLimit) {
     eyes = 'closed';
   } else if (lessOpen < WINK_CLOSED && lessOpen / moreOpen < WINK_CONTRAST) {
-    eyes = lessOpen === leftOpen ? 'winkLeft' : 'winkRight';
+    // One eye often opens a little before the other, which isn't a wink
+    eyes = tracking.eyes === 'closed' ? 'closed' : lessOpen === leftOpen ? 'winkLeft' : 'winkRight';
   }
 
   const wereEyes = tracking.eyes;
@@ -1296,8 +1322,9 @@ function onFaceMeshResults(results) {
       tracking.lastMove = now;
       // Up to the last frame that saw them closed, so a slow computer doesn't make blinks look longer
       const closedFor = tracking.lastFrame - closedSince;
-      if (closedFor >= CLICK_MIN_MS && closedFor <= CLICK_MAX_MS) {
-        showCameraMessage('CLICK', 900);
+      if (closedFor > CLICK_MAX_MS) {
+        showCameraMessage('CLOSED TOO LONG TO CLICK', 1500);
+      } else if (closedFor >= CLICK_MIN_MS) {
         triggerVirtualClick(tracking.clickAt.x, tracking.clickAt.y);
       }
     }
@@ -1325,7 +1352,6 @@ function onFaceMeshResults(results) {
 
   // Eye behaviour also sets the simulated brain state
   let targetBrainState = currentState;
-  const seconds = Math.max(now - tracking.lastFrame, 1) / 1000;
   tracking.lastFrame = now;
   if (eyes === 'closed') {
     if (now - tracking.since > CLICK_MAX_MS) targetBrainState = 'drowsy'; // Long eye closure -> Drowsy state
@@ -1338,6 +1364,7 @@ function onFaceMeshResults(results) {
     const moveX = (targetX - cursorX) * step;
     const moveY = (targetY - cursorY) * step;
     moveCursor(cursorX + moveX, cursorY + moveY);
+    setGazeTarget(clickTargetNear(cursorX, cursorY));
     tracking.trail.push({ at: now, x: cursorX, y: cursorY });
     if (tracking.trail.length > 20) tracking.trail.shift();
 

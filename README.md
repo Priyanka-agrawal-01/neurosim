@@ -93,7 +93,7 @@ Then open http://localhost:3001, choose the demo login, click **Start session**,
 | Action | Result |
 |--------|--------|
 | Look around | Moves the cursor |
-| Close both eyes for about half a second | Clicks. Ordinary blinks are ignored |
+| Close both eyes for about half a second, then open them | Clicks the outlined button, the nearest one to the cursor. Ordinary blinks are ignored |
 | Wink your left eye and hold for a moment | Scrolls up |
 | Wink your right eye and hold for a moment | Scrolls down |
 
