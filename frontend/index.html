@@ -104,7 +104,7 @@ canvas{display:block;width:100%;border-radius:2px;}
 .btn{font-family:var(--mono);font-size:11px;padding:9px 18px;border:1px solid var(--border);background:transparent;color:var(--text);cursor:pointer;letter-spacing:.06em;transition:all .2s;border-radius:2px;}
 .btn:hover{border-color:var(--purple);color:var(--purple2);}
 .btn-primary{background:var(--purple);border-color:var(--purple);color:#fff;}
-.btn-primary:hover{background:var(--purple2);}
+.btn-primary:hover{background:var(--purple2);color:#fff;}
 .btn-danger{border-color:rgba(248,113,113,.4);color:var(--red);}
 .btn-danger:hover{background:rgba(248,113,113,.12);}
 .btn-teal{border-color:rgba(45,212,191,.4);color:var(--teal);}
@@ -777,9 +777,7 @@ function drawEEGCanvas(c) {
   // Shift + new sample
   points.shift();
   let v = 0;
-  // Waves only show when session is active, camera tracking is on, and audio is enabled
-  const wavesActive = streaming && cameraActive && audioEnabled;
-  if (wavesActive) {
+  if (streaming) {
     if (realEEGQueue.length > 0) {
       if (realEEGQueue.length > 150) {
         realEEGQueue.splice(0, realEEGQueue.length - 80);
@@ -818,79 +816,33 @@ function drawEEGLoop() {
 }
 
 // ─── Session ──────────────────────────────────────────────────────────────
-async function toggleStream() {
+function toggleStream() {
   const btn = document.getElementById('mainToggleBtn');
   const badge = document.getElementById('streamBadge');
 
   if (!streaming) {
-    // Start session -> request camera permission (the mic is never used, so don't require one).
-    // Reuse the camera if START CAM already turned it on, rather than opening a second stream.
-    try {
-      if (!cameraActive) {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } });
+    streaming = true;
+    sessionStart = Date.now();
+    totalBlinkCount = 0;
+    focusScores = [];
+    Object.keys(blinkCounts).forEach(k => blinkCounts[k]=0);
+    Object.keys(stateCounts).forEach(k => stateCounts[k]=0);
+    sessionCommands = [];
+    btn.textContent = 'STOP SESSION';
+    btn.className = 'btn btn-danger';
+    badge.textContent = '● LIVE';
+    badge.className = 'status-badge status-live';
+    sessionTimer = setInterval(updateSessionTime, 1000);
+    if (socket) socket.emit('start_stream');
 
-        // Successfully got permission, start camera feed
-        const video = document.getElementById('webcamVideo');
-        const placeholder = document.getElementById('camPlaceholder');
-        const camBtn = document.getElementById('cameraToggleBtn');
-
-        video.srcObject = stream;
-        video.style.display = 'block';
-        placeholder.style.display = 'none';
-        cameraActive = true;
-        camBtn.textContent = 'STOP CAM';
-        camBtn.className = 'btn btn-danger';
-
-        const cursorEl = document.getElementById('virtualCursor');
-        if (cursorEl) cursorEl.style.display = 'block';
-
-        initFaceMesh();
-      }
-
-      // Automatically turn on audio feedback
-      if (!audioEnabled) {
-        toggleAudioFeedback();
-      }
-      
-      // Mark session as streaming
-      streaming = true;
-      sessionStart = Date.now();
-      totalBlinkCount = 0;
-      focusScores = [];
-      Object.keys(blinkCounts).forEach(k => blinkCounts[k]=0);
-      Object.keys(stateCounts).forEach(k => stateCounts[k]=0);
-      sessionCommands = [];
-      btn.textContent = 'STOP SESSION';
-      btn.className = 'btn btn-danger';
-      badge.textContent = '● LIVE';
-      badge.className = 'status-badge status-live';
-      sessionTimer = setInterval(updateSessionTime, 1000);
-      if (socket) socket.emit('start_stream');
-    } catch (err) {
-      alert('Camera permission is required to start a BCI session: ' + err.message);
+    // The camera and sound are extras: the session runs whether or not they are available
+    if (!cameraActive) startCamera();
+    if (!audioEnabled) {
+      try { toggleAudioFeedback(); } catch (err) { console.warn('Sound is unavailable:', err.message); }
     }
   } else {
     // Stop session -> release camera, turn off audio
-    const video = document.getElementById('webcamVideo');
-    const stream = video.srcObject;
-    if (stream) {
-      stream.getTracks().forEach(track => track.stop());
-    }
-    video.srcObject = null;
-    video.style.display = 'none';
-    const placeholder = document.getElementById('camPlaceholder');
-    if (placeholder) placeholder.style.display = 'block';
-    
-    cameraActive = false;
-    const camBtn = document.getElementById('cameraToggleBtn');
-    if (camBtn) {
-      camBtn.textContent = 'START CAM';
-      camBtn.className = 'btn btn-teal';
-    }
-    
-    const cursorEl = document.getElementById('virtualCursor');
-    if (cursorEl) cursorEl.style.display = 'none';
-    
+    stopCamera();
     if (audioEnabled) {
       toggleAudioFeedback();
     }
@@ -1044,45 +996,82 @@ function calculateDistance(p1, p2) {
 }
 
 function toggleCamera() {
+  if (cameraActive) stopCamera();
+  else startCamera();
+}
+
+const CAMERA_ERRORS = {
+  NotAllowedError: 'CAMERA BLOCKED',
+  NotFoundError: 'NO CAMERA FOUND',
+  NotReadableError: 'CAMERA IN USE BY ANOTHER APP',
+};
+let cameraRequest = 0;
+
+// Only eye control needs the camera, so if it can't start, the camera box says why
+// and everything else carries on.
+async function startCamera() {
+  const request = ++cameraRequest;
+  const video = document.getElementById('webcamVideo');
+  const placeholder = document.getElementById('camPlaceholder');
   const btn = document.getElementById('cameraToggleBtn');
+  const cursorEl = document.getElementById('virtualCursor');
+
+  placeholder.textContent = 'WAITING FOR CAMERA...';
+  let stream;
+  try {
+    // The mic is never used, so don't ask for it
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } });
+  } catch (err) {
+    if (request === cameraRequest) {
+      placeholder.innerHTML = `${CAMERA_ERRORS[err.name] || 'CAMERA UNAVAILABLE'}<br>eye control is off`;
+    }
+    return;
+  }
+  // The session was stopped, or the camera asked for again, while the prompt was open
+  if (request !== cameraRequest) {
+    stream.getTracks().forEach(track => track.stop());
+    return;
+  }
+
+  video.srcObject = stream;
+  video.style.display = 'block';
+  placeholder.style.display = 'none';
+  cameraActive = true;
+  btn.textContent = 'STOP CAM';
+  btn.className = 'btn btn-danger';
+  if (cursorEl) cursorEl.style.display = 'block';
+
+  try {
+    initFaceMesh();
+  } catch (err) {
+    stopCamera();
+    placeholder.innerHTML = 'FACE TRACKER UNAVAILABLE<br>eye control is off';
+  }
+}
+
+function stopCamera() {
+  cameraRequest++;
   const video = document.getElementById('webcamVideo');
   const placeholder = document.getElementById('camPlaceholder');
   const canvas = document.getElementById('webcamCanvas');
+  const btn = document.getElementById('cameraToggleBtn');
   const cursorEl = document.getElementById('virtualCursor');
-  
-  if (!cameraActive) {
-    navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } })
-      .then(stream => {
-        video.srcObject = stream;
-        video.style.display = 'block';
-        placeholder.style.display = 'none';
-        cameraActive = true;
-        btn.textContent = 'STOP CAM';
-        btn.className = 'btn btn-danger';
-        if (cursorEl) cursorEl.style.display = 'block';
-        initFaceMesh();
-      })
-      .catch(err => {
-        alert('Could not access webcam: ' + err.message);
-      });
-  } else {
-    const stream = video.srcObject;
-    if (stream) {
-      stream.getTracks().forEach(track => track.stop());
-    }
-    video.srcObject = null;
-    video.style.display = 'none';
-    placeholder.style.display = 'block';
-    cameraActive = false;
-    btn.textContent = 'START CAM';
-    btn.className = 'btn btn-teal';
-    if (cursorEl) cursorEl.style.display = 'none';
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    document.getElementById('earVal').textContent = '--';
-    document.getElementById('eyeState').textContent = 'Idle';
-    document.getElementById('eyeState').style.color = 'var(--text)';
+
+  if (video.srcObject) {
+    video.srcObject.getTracks().forEach(track => track.stop());
   }
+  video.srcObject = null;
+  video.style.display = 'none';
+  placeholder.textContent = 'CAMERA OFFLINE';
+  placeholder.style.display = 'block';
+  cameraActive = false;
+  btn.textContent = 'START CAM';
+  btn.className = 'btn btn-teal';
+  if (cursorEl) cursorEl.style.display = 'none';
+  canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+  document.getElementById('earVal').textContent = '--';
+  document.getElementById('eyeState').textContent = 'Idle';
+  document.getElementById('eyeState').style.color = 'var(--text)';
 }
 
 let faceLoopRunning = false;
@@ -1197,6 +1186,7 @@ function logEyeCommand(type, cmd) {
 }
 
 function onFaceMeshResults(results) {
+  if (!cameraActive) return; // a late result from just before the camera stopped
   const canvas = document.getElementById('webcamCanvas');
   const ctx = canvas.getContext('2d');
   canvas.width = canvas.clientWidth;

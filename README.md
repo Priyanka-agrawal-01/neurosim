@@ -2,6 +2,8 @@
 
 A full-stack brain-computer interface (BCI) simulator. It generates synthetic EEG signals, works out a mental state from them in real time, and streams the result to a live dashboard you can control with your eyes through a webcam.
 
+**[Try the live demo](https://neurosim-fs2t.onrender.com)** and choose the demo login. No webcam is needed, except for eye control. If nobody has used it for a while, it takes about a minute to wake up.
+
 ![NeuroSim dashboard showing a live EEG waveform, frequency band powers and the detected brain state](docs/dashboard.jpg)
 
 ## Features
@@ -84,7 +86,7 @@ npm install
 node server.js
 ```
 
-Then open http://localhost:3001, choose the demo login, click **Start session** and allow the camera.
+Then open http://localhost:3001, choose the demo login, click **Start session**, and allow the camera if you want to try eye control.
 
 ### Eye controls
 
@@ -121,7 +123,7 @@ To run the app as a single container instead, for example on another hosting pla
 ### Good to know
 
 - **Use HTTPS.** Browsers block the webcam on plain `http://`, except on localhost.
-- **Run one copy of the engine.** Visitor state is kept in memory. One copy streams smoothly to about 50 visitors at once on a desktop CPU, and only a few on small free plans.
+- **Run one copy of the engine.** Visitor state is kept in memory. One copy streams smoothly to about 50 visitors at once on a desktop CPU, and to about 10 on Render's free plan.
 
 ### Environment variables
 
