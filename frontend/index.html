@@ -244,19 +244,19 @@ canvas{display:block;width:100%;border-radius:2px;}
         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; font-family: var(--mono); font-size: 10px;">
           <div style="padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 2px;">
             <div style="color: var(--teal); font-weight: 700; margin-bottom: 4px;">👀 GAZE MOVEMENT</div>
-            <div style="color: var(--muted);">Look around the screen to move the glowing virtual cursor.</div>
+            <div style="color: var(--muted);">Look at the dot while it learns your eyes, then look around to move it.</div>
           </div>
           <div style="padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 2px;">
             <div style="color: var(--purple2); font-weight: 700; margin-bottom: 4px;">👁️ BOTH EYES BLINK</div>
-            <div style="color: var(--muted);">Close both eyes briefly to trigger a Left CLICK on the element.</div>
+            <div style="color: var(--muted);">Close both eyes for half a second to CLICK. Normal blinks are ignored.</div>
           </div>
           <div style="padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 2px;">
             <div style="color: var(--amber); font-weight: 700; margin-bottom: 4px;">😉 WINK LEFT EYE</div>
-            <div style="color: var(--muted);">Close only your left eye to trigger a smooth SCROLL UP.</div>
+            <div style="color: var(--muted);">Close only your left eye for a moment to SCROLL UP.</div>
           </div>
           <div style="padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 2px;">
             <div style="color: var(--green); font-weight: 700; margin-bottom: 4px;">😉 WINK RIGHT EYE</div>
-            <div style="color: var(--muted);">Close only your right eye to trigger a smooth SCROLL DOWN.</div>
+            <div style="color: var(--muted);">Close only your right eye for a moment to SCROLL DOWN.</div>
           </div>
         </div>
       </div>
@@ -428,7 +428,7 @@ canvas{display:block;width:100%;border-radius:2px;}
   <div style="position:relative; width:100%; height:110px; background:#000; border-radius:2px; overflow:hidden; display:flex; align-items:center; justify-content:center;">
     <video id="webcamVideo" autoplay playsinline muted style="width:100%; height:100%; object-fit:cover; display:none; transform: scaleX(-1);"></video>
     <canvas id="webcamCanvas" style="position:absolute; inset:0; width:100%; height:100%; transform: scaleX(-1);"></canvas>
-    <div id="camPlaceholder" style="font-family:var(--mono); font-size: 9px; color:var(--muted); text-align:center;">
+    <div id="camPlaceholder" style="position:absolute; padding:4px 8px; background:rgba(0,0,0,.6); font-family:var(--mono); font-size: 9px; color:var(--muted); text-align:center;">
       CAMERA OFFLINE
     </div>
   </div>
@@ -977,19 +977,39 @@ function toggleTheme() {
 // ─── Webcam Gaze Tracking & Blink Commands ──────────────────────────────
 let faceMesh = null;
 let cameraActive = false;
-let eyeClosedFrames = 0;
-let winkLeftFrames = 0;
-let winkRightFrames = 0;
-let lastBlinkTimestamp = 0;
-const EAR_THRESHOLD = 0.22; // wink / blink threshold
-const BLINK_COOLDOWN = 400; // ms
+
+// Face Mesh landmarks. Left and right are the user's own eyes. The camera image isn't mirrored
+// (only its preview is), so the user's left eye is on the right side of the image.
+const EYES = {
+  left: { outer: 263, inner: 362, top: 386, bottom: 374, iris: 473 },
+  right: { outer: 33, inner: 133, top: 159, bottom: 145, iris: 468 },
+};
+
+// How open an eye is gets compared with how open that eye usually is, because eye shapes
+// differ too much for one fixed limit.
+const BOTH_CLOSED = 0.5;      // blink: both eyes are less than half as open as usual
+const WINK_CLOSED = 0.85;     // wink: the closed eye often looks partly open to the tracker,
+const WINK_CONTRAST = 0.72;   // so it only has to be clearly less open than the other one
+const CLICK_MIN_MS = 250;     // ordinary blinks are shorter than this
+const CLICK_MAX_MS = 1500;    // longer means resting your eyes
+const WINK_MS = 250;
+const CALIBRATION_MS = 2500;
+const GAZE_RANGE_X = 4.5;     // screen widths per eye width the iris moves
+const GAZE_RANGE_Y = 7;       // screen heights per eye width
+const CURSOR_SMOOTHING_MS = 190;
 
 let cursorX = window.innerWidth / 2;
 let cursorY = window.innerHeight / 2;
+let eyeTracking = null; // what has been learned about the user's eyes since the camera started
 
-let lastGazeX = 0;
-let lastGazeY = 0;
-let gazeStillFrames = 0;
+function newEyeTracking() {
+  return {
+    openness: { left: [], right: [] },
+    startedAt: null, gazeSamples: [], center: null, // calibration
+    eyes: 'open', since: 0, acted: false, clickAt: null, trail: [],
+    lastFrame: 0, lastMove: 0,
+  };
+}
 
 function calculateDistance(p1, p2) {
   return Math.hypot(p1.x - p2.x, p1.y - p2.y, p1.z - p2.z);
@@ -1020,7 +1040,7 @@ async function startCamera() {
   let stream;
   try {
     // The mic is never used, so don't ask for it
-    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
   } catch (err) {
     if (request === cameraRequest) {
       placeholder.innerHTML = `${CAMERA_ERRORS[err.name] || 'CAMERA UNAVAILABLE'}<br>eye control is off`;
@@ -1035,10 +1055,12 @@ async function startCamera() {
 
   video.srcObject = stream;
   video.style.display = 'block';
-  placeholder.style.display = 'none';
+  showCameraMessage('LOADING FACE TRACKER...');
   cameraActive = true;
+  eyeTracking = newEyeTracking();
   btn.textContent = 'STOP CAM';
   btn.className = 'btn btn-danger';
+  moveCursor(window.innerWidth / 2, window.innerHeight / 2);
   if (cursorEl) cursorEl.style.display = 'block';
 
   try {
@@ -1052,7 +1074,6 @@ async function startCamera() {
 function stopCamera() {
   cameraRequest++;
   const video = document.getElementById('webcamVideo');
-  const placeholder = document.getElementById('camPlaceholder');
   const canvas = document.getElementById('webcamCanvas');
   const btn = document.getElementById('cameraToggleBtn');
   const cursorEl = document.getElementById('virtualCursor');
@@ -1062,8 +1083,7 @@ function stopCamera() {
   }
   video.srcObject = null;
   video.style.display = 'none';
-  placeholder.textContent = 'CAMERA OFFLINE';
-  placeholder.style.display = 'block';
+  showCameraMessage('CAMERA OFFLINE');
   cameraActive = false;
   btn.textContent = 'START CAM';
   btn.className = 'btn btn-teal';
@@ -1072,6 +1092,16 @@ function stopCamera() {
   document.getElementById('earVal').textContent = '--';
   document.getElementById('eyeState').textContent = 'Idle';
   document.getElementById('eyeState').style.color = 'var(--text)';
+}
+
+// Text over the camera box. With a duration, it disappears again by itself.
+let cameraMessageTimer = null;
+function showCameraMessage(text, ms) {
+  const el = document.getElementById('camPlaceholder');
+  clearTimeout(cameraMessageTimer);
+  el.textContent = text;
+  el.style.display = text ? 'block' : 'none';
+  if (ms) cameraMessageTimer = setTimeout(() => showCameraMessage(''), ms);
 }
 
 let faceLoopRunning = false;
@@ -1193,35 +1223,23 @@ function onFaceMeshResults(results) {
   canvas.height = canvas.clientHeight;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   
+  const tracking = eyeTracking;
+  const now = performance.now();
+
   if (!results.multiFaceLandmarks || !results.multiFaceLandmarks.length) {
     document.getElementById('eyeState').textContent = 'No Face';
     document.getElementById('eyeState').style.color = 'var(--red)';
+    if (!tracking.center) showCameraMessage('FACE NOT FOUND');
+    tracking.eyes = 'open'; // losing the face isn't a blink
+    tracking.since = now;
     return;
   }
   
   const landmarks = results.multiFaceLandmarks[0];
-  // Left and right are the user's own eyes. The camera image isn't mirrored (only its preview is),
-  // so the user's left eye is on the right side of the image.
-  const leftTop = landmarks[386];
-  const leftBottom = landmarks[374];
-  const leftOuter = landmarks[263];
-  const leftInner = landmarks[362];
-  
-  const rightTop = landmarks[159];
-  const rightBottom = landmarks[145];
-  const rightOuter = landmarks[33];
-  const rightInner = landmarks[133];
-  
-  const leftVertical = calculateDistance(leftTop, leftBottom);
-  const leftHorizontal = calculateDistance(leftOuter, leftInner);
-  const leftEAR = leftVertical / (leftHorizontal + 1e-6);
-  
-  const rightVertical = calculateDistance(rightTop, rightBottom);
-  const rightHorizontal = calculateDistance(rightOuter, rightInner);
-  const rightEAR = rightVertical / (rightHorizontal + 1e-6);
-  
-  const avgEAR = (leftEAR + rightEAR) / 2;
-  document.getElementById('earVal').textContent = avgEAR.toFixed(3);
+  const video = document.getElementById('webcamVideo');
+  const left = measureEye(landmarks, EYES.left, video);
+  const right = measureEye(landmarks, EYES.right, video);
+  document.getElementById('earVal').textContent = ((left.openness + right.openness) / 2).toFixed(3);
   
   // Draw landmarks overlay
   ctx.fillStyle = 'rgba(45, 212, 191, 0.7)';
@@ -1242,127 +1260,153 @@ function onFaceMeshResults(results) {
     ctx.fill();
   });
   
-  // Gaze Tracking Logic
-  const leftIris = landmarks[473];
-  const rightIris = landmarks[468];
-  
-  const leftMidX = (leftOuter.x + leftInner.x) / 2;
-  const leftMidY = (leftTop.y + leftBottom.y) / 2;
-  const leftEyeW = Math.abs(leftOuter.x - leftInner.x);
-  const leftEyeH = Math.abs(leftTop.y - leftBottom.y);
-  
-  const rightMidX = (rightOuter.x + rightInner.x) / 2;
-  const rightMidY = (rightTop.y + rightBottom.y) / 2;
-  const rightEyeW = Math.abs(rightOuter.x - rightInner.x);
-  const rightEyeH = Math.abs(rightTop.y - rightBottom.y);
-  
-  // Normalized offset from eye center (gaze direction)
-  const gazeX = ((leftIris.x - leftMidX) / (leftEyeW + 1e-6) + (rightIris.x - rightMidX) / (rightEyeW + 1e-6)) / 2;
-  const gazeY = ((leftIris.y - leftMidY) / (leftEyeH + 1e-6) + (rightIris.y - rightMidY) / (rightEyeH + 1e-6)) / 2;
-  
-  // Interactive Brain State Logic (Dynamic based on Eye movement)
-  const dx = gazeX - lastGazeX;
-  const dy = gazeY - lastGazeY;
-  const gazeDist = Math.hypot(dx, dy);
-  
-  lastGazeX = gazeX;
-  lastGazeY = gazeY;
-  
-  let targetBrainState = currentState;
-  
-  // Map gaze displacement to virtual cursor
-  // Note: Gaze direction is flipped horizontally because camera is mirrored
-  const sensitivityX = -4.5; // Negative to align with real movement directions
-  const sensitivityY = 3.5;
-  
-  let targetX = window.innerWidth / 2 + (gazeX * window.innerWidth * sensitivityX);
-  let targetY = window.innerHeight / 2 + (gazeY * window.innerHeight * sensitivityY);
-  
-  targetX = Math.max(10, Math.min(window.innerWidth - 10, targetX));
-  targetY = Math.max(10, Math.min(window.innerHeight - 10, targetY));
-  
-  // Apply smoothing (Exponential Moving Average)
-  cursorX = cursorX * 0.75 + targetX * 0.25;
-  cursorY = cursorY * 0.75 + targetY * 0.25;
-  
-  const cursorEl = document.getElementById('virtualCursor');
-  if (cursorEl) {
-    cursorEl.style.left = cursorX + 'px';
-    cursorEl.style.top = cursorY + 'px';
+  const leftOpen = left.openness / usualOpenness(tracking.openness.left, left.openness);
+  const rightOpen = right.openness / usualOpenness(tracking.openness.right, right.openness);
+  const gazeX = (left.gazeX + right.gazeX) / 2;
+  const gazeY = (left.gazeY + right.gazeY) / 2;
+
+  if (!tracking.center) {
+    calibrateGaze(tracking, now, gazeX, gazeY, Math.min(leftOpen, rightOpen) > 0.8);
+    return;
   }
-  
-  // Wink / Blink detection
-  const now = Date.now();
-  const leftClosed = leftEAR < EAR_THRESHOLD;
-  const rightClosed = rightEAR < EAR_THRESHOLD;
-  
-  if (leftClosed && rightClosed) {
-    eyeClosedFrames++;
-    winkLeftFrames = 0;
-    winkRightFrames = 0;
-    document.getElementById('eyeState').textContent = 'Blink';
-    document.getElementById('eyeState').style.color = 'var(--purple)';
-    
-    if (eyeClosedFrames > 8) {
-      targetBrainState = 'drowsy'; // Long eye closure -> Drowsy state
+
+  // Open, blinking or winking?
+  const lessOpen = Math.min(leftOpen, rightOpen);
+  const moreOpen = Math.max(leftOpen, rightOpen);
+  let eyes = 'open';
+  if (moreOpen < BOTH_CLOSED) {
+    eyes = 'closed';
+  } else if (lessOpen < WINK_CLOSED && lessOpen / moreOpen < WINK_CONTRAST) {
+    eyes = lessOpen === leftOpen ? 'winkLeft' : 'winkRight';
+  }
+
+  const wereEyes = tracking.eyes;
+  const heldFor = now - tracking.since;
+  if (eyes !== wereEyes) {
+    if (wereEyes === 'open') {
+      // Eyelids drag the gaze with them as they close, so a click goes where the cursor was just before
+      const { trail } = tracking;
+      tracking.clickAt = trail.filter(p => now - p.at >= 150).pop() || trail[0] || { x: cursorX, y: cursorY };
     }
-  } else if (leftClosed && !rightClosed) {
-    winkLeftFrames++;
-    eyeClosedFrames = 0;
-    winkRightFrames = 0;
-    document.getElementById('eyeState').textContent = 'Wink L';
-    document.getElementById('eyeState').style.color = 'var(--teal)';
-  } else if (rightClosed && !leftClosed) {
-    winkRightFrames++;
-    eyeClosedFrames = 0;
-    winkLeftFrames = 0;
-    document.getElementById('eyeState').textContent = 'Wink R';
-    document.getElementById('eyeState').style.color = 'var(--amber)';
-  } else {
-    // Both eyes open - check previous closed state actions
-    if (eyeClosedFrames > 1 && eyeClosedFrames < 15) {
-      if (now - lastBlinkTimestamp > BLINK_COOLDOWN) {
-        triggerVirtualClick(cursorX, cursorY);
-        lastBlinkTimestamp = now;
+    const closedSince = tracking.since;
+    tracking.eyes = eyes;
+    tracking.since = now;
+    tracking.acted = false;
+    if (wereEyes === 'closed') {
+      tracking.lastMove = now;
+      // Up to the last frame that saw them closed, so a slow computer doesn't make blinks look longer
+      const closedFor = tracking.lastFrame - closedSince;
+      if (closedFor >= CLICK_MIN_MS && closedFor <= CLICK_MAX_MS) {
+        showCameraMessage('CLICK', 900);
+        triggerVirtualClick(tracking.clickAt.x, tracking.clickAt.y);
       }
     }
-    if (winkLeftFrames > 1 && winkLeftFrames < 15) {
-      if (now - lastBlinkTimestamp > BLINK_COOLDOWN) {
-        window.scrollBy({ top: -200, behavior: 'smooth' });
-        logEyeCommand('double', 'SCROLL_UP'); // Mapped to 'double' counter
-        lastBlinkTimestamp = now;
-      }
-    }
-    if (winkRightFrames > 1 && winkRightFrames < 15) {
-      if (now - lastBlinkTimestamp > BLINK_COOLDOWN) {
-        window.scrollBy({ top: 200, behavior: 'smooth' });
-        logEyeCommand('long', 'SCROLL_DOWN'); // Mapped to 'long' counter
-        lastBlinkTimestamp = now;
-      }
-    }
-    eyeClosedFrames = 0;
-    winkLeftFrames = 0;
-    winkRightFrames = 0;
-    
-    document.getElementById('eyeState').textContent = 'Open';
-    document.getElementById('eyeState').style.color = 'var(--green)';
-    
-    // Gaze-based brain state updates
-    if (gazeDist > 0.015) {
-      targetBrainState = 'stressed'; // Rapid eye movement -> Stressed state
-      gazeStillFrames = 0;
+  } else if ((eyes === 'winkLeft' || eyes === 'winkRight') && !tracking.acted && heldFor >= WINK_MS) {
+    tracking.acted = true; // one scroll per wink
+    if (eyes === 'winkLeft') {
+      showCameraMessage('SCROLL UP', 900);
+      window.scrollBy({ top: -200, behavior: 'smooth' });
+      logEyeCommand('double', 'SCROLL_UP'); // Mapped to 'double' counter
     } else {
-      gazeStillFrames++;
-      if (gazeStillFrames > 60) { // ~2.5 seconds of static gaze
-        targetBrainState = 'relaxed'; // Still eyes -> Relaxed state
-      } else if (gazeStillFrames > 15) {
-        targetBrainState = 'focused'; // Normal gaze -> Focused state
-      }
+      showCameraMessage('SCROLL DOWN', 900);
+      window.scrollBy({ top: 200, behavior: 'smooth' });
+      logEyeCommand('long', 'SCROLL_DOWN'); // Mapped to 'long' counter
+    }
+  }
+
+  const [label, color] = {
+    open: ['Open', 'var(--green)'],
+    closed: ['Blink', 'var(--purple)'],
+    winkLeft: ['Wink L', 'var(--teal)'],
+    winkRight: ['Wink R', 'var(--amber)'],
+  }[eyes];
+  document.getElementById('eyeState').textContent = label;
+  document.getElementById('eyeState').style.color = color;
+
+  // Eye behaviour also sets the simulated brain state
+  let targetBrainState = currentState;
+  const seconds = Math.max(now - tracking.lastFrame, 1) / 1000;
+  tracking.lastFrame = now;
+  if (eyes === 'closed') {
+    if (now - tracking.since > CLICK_MAX_MS) targetBrainState = 'drowsy'; // Long eye closure -> Drowsy state
+  } else if (eyes === 'open') {
+    // Move the cursor. X is flipped because the camera sees the user from the front.
+    const { innerWidth: W, innerHeight: H } = window;
+    const targetX = Math.max(10, Math.min(W - 10, W / 2 - (gazeX - tracking.center.x) * GAZE_RANGE_X * W));
+    const targetY = Math.max(10, Math.min(H - 10, H / 2 + (gazeY - tracking.center.y) * GAZE_RANGE_Y * H));
+    const step = 1 - Math.exp(-seconds * 1000 / CURSOR_SMOOTHING_MS);
+    const moveX = (targetX - cursorX) * step;
+    const moveY = (targetY - cursorY) * step;
+    moveCursor(cursorX + moveX, cursorY + moveY);
+    tracking.trail.push({ at: now, x: cursorX, y: cursorY });
+    if (tracking.trail.length > 20) tracking.trail.shift();
+
+    const screensPerSecond = Math.hypot(moveX / W, moveY / H) / seconds;
+    if (screensPerSecond > 1) {
+      targetBrainState = 'stressed'; // Rapid eye movement -> Stressed state
+      tracking.lastMove = now;
+    } else if (now - tracking.lastMove > 2500) {
+      targetBrainState = 'relaxed'; // Still eyes -> Relaxed state
+    } else if (now - tracking.lastMove > 600) {
+      targetBrainState = 'focused'; // Normal gaze -> Focused state
     }
   }
   
   if (targetBrainState !== currentState && streaming) {
     setStateManual(targetBrainState);
+  }
+}
+
+function measureEye(landmarks, eye, video) {
+  // In pixels, so that the shape of the camera image doesn't change the result
+  const W = video.videoWidth || 640;
+  const H = video.videoHeight || 480;
+  const point = i => ({ x: landmarks[i].x * W, y: landmarks[i].y * H, z: landmarks[i].z * W });
+  const outer = point(eye.outer);
+  const inner = point(eye.inner);
+  const iris = point(eye.iris);
+  const top = point(eye.top);
+  const bottom = point(eye.bottom);
+  const width = calculateDistance(outer, inner) + 1e-6;
+  return {
+    // Without depth, which is too rough at this scale and makes closed eyes look partly open
+    openness: Math.hypot(top.x - bottom.x, top.y - bottom.y) / width,
+    // Measured from the corners of the eye, which stay put when the eyelids move
+    gazeX: (iris.x - (outer.x + inner.x) / 2) / width,
+    gazeY: (iris.y - (outer.y + inner.y) / 2) / width,
+  };
+}
+
+// The 70th percentile of the last 200 frames (about 10 seconds), which blinks don't affect
+function usualOpenness(recent, openness) {
+  recent.push(openness);
+  if (recent.length > 200) recent.shift();
+  return [...recent].sort((a, b) => a - b)[Math.floor(recent.length * 0.7)] + 1e-6;
+}
+
+// Learns where the iris sits when the user looks at the middle of the screen
+function calibrateGaze(tracking, now, gazeX, gazeY, eyesOpen) {
+  if (!tracking.startedAt) tracking.startedAt = now;
+  showCameraMessage('LOOK AT THE DOT');
+  document.getElementById('eyeState').textContent = 'Learning';
+  document.getElementById('eyeState').style.color = 'var(--amber)';
+  if (eyesOpen) tracking.gazeSamples.push([gazeX, gazeY]);
+  if (now - tracking.startedAt < CALIBRATION_MS || tracking.gazeSamples.length < 8) return;
+
+  const settled = tracking.gazeSamples.slice(-Math.ceil(tracking.gazeSamples.length / 2));
+  const median = axis => settled.map(g => g[axis]).sort((a, b) => a - b)[Math.floor(settled.length / 2)];
+  tracking.center = { x: median(0), y: median(1) };
+  tracking.since = tracking.lastFrame = tracking.lastMove = now;
+  showCameraMessage('');
+}
+
+function moveCursor(x, y) {
+  cursorX = x;
+  cursorY = y;
+  const cursorEl = document.getElementById('virtualCursor');
+  if (cursorEl) {
+    cursorEl.style.left = x + 'px';
+    cursorEl.style.top = y + 'px';
   }
 }
 

@@ -10,7 +10,7 @@ A full-stack brain-computer interface (BCI) simulator. It generates synthetic EE
 
 - **Live EEG stream:** a 256 Hz signal built from the five EEG frequency bands, with noise and occasional muscle artifacts, sent to the browser about 8 times a second.
 - **Mental-state detection:** a rule-based classifier picks between focused, relaxed, drowsy and stressed.
-- **Hands-free control:** look around to move the cursor, blink to click, wink to scroll.
+- **Hands-free control:** look around to move the cursor, close your eyes for half a second to click, wink to scroll.
 - **Sound feedback:** a tone that shifts with your state, at a slightly different pitch in each ear.
 - **Accounts and history:** log in to save sessions, or use the demo login.
 - **Built to cope with failures:** each visitor gets their own stream, and the dashboard falls back to a built-in simulation if the engine goes offline.
@@ -48,7 +48,7 @@ flowchart LR
 
 4. The Node.js backend relays each visitor's own stream to their dashboard.
 
-Blinks are detected with the eye aspect ratio (EAR), the height of the eye opening divided by its width. A sudden drop means the eye has closed.
+Blinks are detected with the eye aspect ratio (EAR), the height of the eye opening divided by its width. Each eye is compared with its own usual value, so it works for different eye shapes and cameras. Ordinary blinks are too short to count as a click.
 
 ## Tech stack
 
@@ -93,9 +93,9 @@ Then open http://localhost:3001, choose the demo login, click **Start session**,
 | Action | Result |
 |--------|--------|
 | Look around | Moves the cursor |
-| Blink both eyes | Clicks |
-| Wink your left eye | Scrolls up |
-| Wink your right eye | Scrolls down |
+| Close both eyes for about half a second | Clicks. Ordinary blinks are ignored |
+| Wink your left eye and hold for a moment | Scrolls up |
+| Wink your right eye and hold for a moment | Scrolls down |
 
 ## Deployment
 
